@@ -33,6 +33,7 @@ import type {
 import { vtexSearchByEan } from './vtex-search.js';
 import { runWithGeoFallback } from './geo-retry.js';
 import { resolveRegionId, withRegion } from './vtex-region.js';
+import { noteVtexSlugChange } from './vtex.js';
 import type { Zone } from './zones.js';
 
 // =============================================================================
@@ -321,11 +322,13 @@ export const carrefourAdapter: SupermarketAdapter = {
     // VTEX regionalizes availability/price. Try the default sales channel
     // first; if the product is missing / price-less / out of stock there,
     // runWithGeoFallback re-scrapes from other AR zones via a VTEX regionId.
-    return runWithGeoFallback({
+    const result = await runWithGeoFallback({
       logger: ctx.logger,
       config: ctx.config.config,
       attempt: (zone) => scrapeCarrefourZone(ctx, zone),
     });
+    noteVtexSlugChange(result, CARREFOUR_HOST, ctx.externalUrl);
+    return result;
   },
 };
 

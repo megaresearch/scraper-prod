@@ -11,8 +11,14 @@
  *      because PrestaShop also exposes it as `gtin13` in JSON-LD.
  *
  * Caveats:
- *   - The site sometimes returns 302 (redirect to home) when the id is
- *     unknown — treated as `product_not_found`, not as success.
+ *   - A 301/302 to the same EAN is a slug rename: we follow it and the worker
+ *     stores the new URL (`canonicalUrl`).
+ *   - A 301/302 that keeps the PrestaShop id but changes the barcode is a
+ *     relabel (new pack size / new EAN that is NOT another catalog product).
+ *     We follow that too, and the price stays on the catalog EAN we already track.
+ *   - A 301/302 onto a different catalog EAN means the id was reused for
+ *     another SKU. We do not take that price. We search the original EAN
+ *     first; only a miss is `product_not_found`.
  *   - The JSON-LD `brand.name` is broken in their theme (renders the literal
  *     "$shop.name"), so we ignore it and don't surface a brand for now.
  *   - Átomo's edge refuses connections from the EC2 datacenter IP (undici
@@ -24,6 +30,7 @@
 import { fetch as undiciFetch } from 'undici';
 import { ScrapeError } from '../shared/errors.js';
 import { getProxyDispatcher } from '../shared/proxy.js';
+import { lookupTaxonomy } from '../shared/taxonomy.js';
 import type {
   EanSearchResult,
   ProductInfo,
@@ -195,21 +202,65 @@ async function fetchAtomoHtml(
 }
 
 /**
+ * What a 3xx from a stored Átomo product URL means.
+ *
+ * `follow` — the destination is still the listing we track (same EAN, or the
+ * same PrestaShop id relabeled with a barcode that is not another catalog SKU).
+ * `reject` — home, a category, a different id, or an id reused by a different
+ * catalog product. The caller can still search the original EAN before giving up.
+ */
+export function classifyAtomoRedirect(args: {
+  fromUrl: string;
+  destUrl: string;
+  /** True when the destination barcode is a different product in the client catalog. */
+  destIsOtherCatalogProduct: boolean;
+}): 'follow' | 'reject' {
+  const from = canonicalizeUrl(args.fromUrl);
+  const dest = canonicalizeUrl(args.destUrl);
+  const expectedEan = extractEanFromUrl(from);
+  const destEan = extractEanFromUrl(dest);
+  if (expectedEan && destEan && destEan === expectedEan) return 'follow';
+
+  const fromId = extractProductIdFromUrl(from);
+  const destId = extractProductIdFromUrl(dest);
+  if (
+    fromId &&
+    destId &&
+    fromId === destId &&
+    expectedEan &&
+    destEan &&
+    destEan !== expectedEan &&
+    !args.destIsOtherCatalogProduct
+  ) {
+    return 'follow';
+  }
+  return 'reject';
+}
+
+/** True when `ean` is a different official catalog SKU than the one we are scraping. */
+function isOtherCatalogProduct(ean: string, expectedEan: string | null): boolean {
+  if (!expectedEan || ean === expectedEan) return false;
+  return lookupTaxonomy(ean) !== undefined;
+}
+
+interface AtomoPage {
+  html: string;
+  /** URL that actually served the HTML, after a redirect we chose to follow. */
+  finalUrl: string;
+}
+
+/**
  * Fetch a product page for the SCRAPE path with manual redirect handling.
  *
- * Átomo periodically renames product slugs while keeping the PrestaShop id AND
- * the EAN (e.g. "…-ayudin-tradicional-…" → "…-ayudin-original-…"), which
- * 301-redirects the stored URL. We follow such a redirect ONLY when the
- * destination is a product page for the SAME EAN — healing the rename in place.
- * Any other redirect (unknown id → home, id reassigned to a different EAN, or a
- * category page) stays `product_not_found`.
+ * See `classifyAtomoRedirect`. A second hop is not followed: Átomo's canonical
+ * redirect is a single 301, and a chain is treated as not found.
  */
 async function fetchAtomoProductHtml(
   url: string,
   signal: AbortSignal | undefined,
   logger: ScrapeContext['logger'],
   timeoutMs: number = REQUEST_TIMEOUT_MS,
-): Promise<string> {
+): Promise<AtomoPage> {
   const res = await atomoFetch(url, signal, timeoutMs, 'manual');
 
   if (res.status >= 300 && res.status < 400) {
@@ -217,12 +268,20 @@ async function fetchAtomoProductHtml(
     const dest = location ? new URL(location, url).toString() : '';
     const expectedEan = extractEanFromUrl(url);
     const destEan = dest ? extractEanFromUrl(dest) : null;
+    const decision = dest
+      ? classifyAtomoRedirect({
+          fromUrl: url,
+          destUrl: dest,
+          destIsOtherCatalogProduct: destEan ? isOtherCatalogProduct(destEan, expectedEan) : false,
+        })
+      : 'reject';
 
-    // Same-EAN product page → a slug rename we can safely heal.
-    if (dest && expectedEan && destEan && destEan === expectedEan) {
+    if (decision === 'follow') {
       logger.info(
-        { from: url, to: dest },
-        'Átomo slug change — following redirect to same-EAN product',
+        { from: url, to: dest, destEan },
+        destEan && expectedEan && destEan !== expectedEan
+          ? 'Átomo relabeled this listing (new barcode, same id) — following redirect'
+          : 'Átomo slug change — following redirect to same-EAN product',
       );
       const res2 = await atomoFetch(dest, signal, timeoutMs, 'manual');
       if (res2.status >= 300 && res2.status < 400) {
@@ -233,7 +292,7 @@ async function fetchAtomoProductHtml(
         );
       }
       throwForAtomoStatus(res2.status, dest);
-      return res2.text();
+      return { html: await res2.text(), finalUrl: canonicalizeUrl(dest) };
     }
 
     throw new ScrapeError(
@@ -244,7 +303,41 @@ async function fetchAtomoProductHtml(
   }
 
   throwForAtomoStatus(res.status, url);
-  return res.text();
+  return { html: await res.text(), finalUrl: canonicalizeUrl(url) };
+}
+
+/** Attach the live URL when it differs from the one stored at ingest. */
+function withStoredUrlHeal(
+  result: ScrapeResult,
+  storedUrl: string | null,
+  finalUrl: string,
+): ScrapeResult {
+  if (!storedUrl) return result;
+  const next = canonicalizeUrl(finalUrl);
+  if (canonicalizeUrl(storedUrl) !== next) result.canonicalUrl = next;
+  return result;
+}
+
+/**
+ * The stored URL now points at a different catalog product (or nowhere).
+ * Search the EAN we actually track; Átomo often keeps it under a new id.
+ */
+async function recoverAtomoByEan(ctx: ScrapeContext): Promise<ScrapeResult | null> {
+  const stored = ctx.externalUrl;
+  if (!stored) return null;
+  const ean = extractEanFromUrl(stored);
+  if (!ean) return null;
+  const found = await searchByEan(ean, ctx.signal);
+  if (!found?.url) return null;
+  const next = canonicalizeUrl(found.url);
+  if (canonicalizeUrl(stored) === next) return null;
+  if (extractEanFromUrl(next) !== ean) return null;
+  ctx.logger.info(
+    { from: ctx.externalUrl, to: next },
+    'Átomo EAN still listed under a new URL — scraping that page',
+  );
+  const page = await fetchAtomoProductHtml(next, ctx.signal, ctx.logger);
+  return withStoredUrlHeal(parseAtomoHtml(page.html, ctx), ctx.externalUrl, page.finalUrl);
 }
 
 // =============================================================================
@@ -371,8 +464,18 @@ export const atomoAdapter: SupermarketAdapter = {
       );
     }
     ctx.logger.debug({ url: ctx.externalUrl }, 'fetching Atomo product HTML');
-    const html = await fetchAtomoProductHtml(ctx.externalUrl, ctx.signal, ctx.logger);
-    return parseAtomoHtml(html, ctx);
+    try {
+      const page = await fetchAtomoProductHtml(ctx.externalUrl, ctx.signal, ctx.logger);
+      return withStoredUrlHeal(parseAtomoHtml(page.html, ctx), ctx.externalUrl, page.finalUrl);
+    } catch (err) {
+      // The stored URL was reused by another SKU, or it 404s. The EAN may
+      // still be on sale under a new id — search before declaring it gone.
+      if (err instanceof ScrapeError && err.type === 'product_not_found') {
+        const recovered = await recoverAtomoByEan(ctx);
+        if (recovered) return recovered;
+      }
+      throw err;
+    }
   },
 };
 

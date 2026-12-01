@@ -227,6 +227,35 @@ export async function recordJobSuccess(
     throw snapRes.error;
   }
   if (jobRes.error) throw jobRes.error;
+
+  // A renamed slug still prices correctly (we scrape by id), but the URL the
+  // client clicks is the one stored at ingest. Adapters set canonicalUrl only
+  // when that stored URL is stale. A failure here must not drop the snapshot
+  // already written — the next scrape will try the heal again.
+  if (result.canonicalUrl && isSafeProductUrl(result.canonicalUrl)) {
+    const urlUpdate = await db
+      .from('supermarket_products')
+      .update({ external_url: result.canonicalUrl })
+      .eq('id', supermarketProductId);
+    if (urlUpdate.error) {
+      args.logger?.error(
+        { err: urlUpdate.error, canonicalUrl: result.canonicalUrl },
+        'failed to update stored product URL',
+      );
+    } else {
+      args.logger?.info({ canonicalUrl: result.canonicalUrl }, 'updated stored product URL');
+    }
+  }
+}
+
+/** Reject anything that isn't a plain https URL before we overwrite external_url. */
+function isSafeProductUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && u.username === '' && u.password === '' && !url.includes(' ');
+  } catch {
+    return false;
+  }
 }
 
 export interface RecordJobFailureArgs {

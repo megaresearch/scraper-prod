@@ -149,6 +149,40 @@ function extractSlug(canonicalUrl: string): string | null {
   }
 }
 
+/**
+ * Build the public product URL from a VTEX `linkText`.
+ *
+ * Returns null when the slug isn't a single path segment — we never write a
+ * stored URL we didn't sanity-check.
+ */
+export function vtexCanonicalProductUrl(host: string, linkText: string): string | null {
+  const slug = linkText.trim().toLowerCase();
+  if (!/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(slug)) return null;
+  return `https://${host}/${slug}/p`;
+}
+
+/**
+ * Remember a renamed VTEX slug on the scrape result.
+ *
+ * Daily scrapes look the product up by productId, so a slug rename still
+ * returns a price (and, on Cencosud, the promo) while the URL saved at ingest
+ * 404s. Setting `canonicalUrl` tells the worker to replace `external_url`.
+ */
+export function noteVtexSlugChange(
+  result: ScrapeResult,
+  host: string,
+  storedUrl: string | null,
+): void {
+  const linkText = result.productInfo?.metadata?.['linkText'];
+  if (typeof linkText !== 'string' || !storedUrl) return;
+  const fresh = vtexCanonicalProductUrl(host, linkText);
+  if (!fresh) return;
+  const storedSlug = extractSlug(canonicalizeUrl(storedUrl))?.toLowerCase() ?? null;
+  const freshSlug = extractSlug(fresh);
+  if (!storedSlug || !freshSlug || storedSlug === freshSlug) return;
+  result.canonicalUrl = fresh;
+}
+
 // =============================================================================
 // HTTP layer (shared between pagetype + catalog calls)
 // =============================================================================
@@ -813,6 +847,7 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
       }
       const result = await scrapeCatalog(ctx);
       if (opts.cencosudPromotions) await attachCencosudPromotions(ctx, result, opts.cencosudPromotions.seller);
+      noteVtexSlugChange(result, opts.host, ctx.externalUrl);
       return result;
     },
   };

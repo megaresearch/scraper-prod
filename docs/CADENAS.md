@@ -55,6 +55,7 @@ Decisiones que ya están en la fábrica y aplican a todas, salvo que la ficha di
 - **Precio tachado vs promoción.** Tachado + precio más bajo van a `list_price` y `price`. Los `PromotionTeasers` (tarjeta, "2do al 70%", campañas) son **solo texto** en `Promocion_1/2`: nunca llenan precio de oferta ni descuento, porque son condicionales y antes se filtraban como precio de venta. Un `promotions: []` en un producto con descuento es lo esperado.
 - **Cencosud es la excepción:** sus promos no están en el catálogo VTEX. Ver la sección de abajo.
 - **Carrefour** (`src/adapters/carrefour.ts`) es la copia anterior a la fábrica. Hace lo mismo y tiene sus tests. Las cadenas nuevas no se copian de ahí: usan `createVtexAdapter`.
+- **Slug renombrado.** El scrapeo del día busca por `productId`, así que un cambio de slug sigue devolviendo precio (y, en Cencosud, la promo) aunque la URL guardada al dar de alta el producto ya dé 404. Si `linkText` no coincide con esa URL, el worker la reemplaza por `https://<host>/<linkText>/p`.
 
 ### Sin trampa propia
 
@@ -176,7 +177,9 @@ Archivo: `src/adapters/atomo.ts`. Host: `atomoconviene.com`. PrestaShop. Un GET 
 URL: `/atomo-ecommerce/<categoria>/<id>-<slug>---<EAN>.html`. El `external_id` es el id de PrestaShop. El EAN también está en la URL y en `gtin13`.
 
 - Un 302 a la home es `product_not_found`.
-- Si el 301 es la misma ficha con el slug renombrado (mismo EAN), se sigue y se cura la URL. Si el id pasó a otro EAN, sigue siendo `product_not_found`.
+- Si el 301 es la misma ficha con el slug renombrado (mismo EAN), se sigue y se actualiza la URL guardada.
+- Si el 301 mantiene el id de PrestaShop pero cambia el código de barras, y ese código nuevo no es otro producto del catálogo (por ejemplo 1800 ml que pasa a 1760 ml), se sigue: el precio queda en el EAN que ya seguimos y se guarda la URL nueva.
+- Si el id pasó a otro EAN del catálogo, ese precio no se copia. Antes de marcar no encontrado se busca el EAN original; si sigue publicado bajo otro id, se scrapea esa ficha.
 - `brand.name` del theme viene literal como `"$shop.name"`. No se publica marca.
 - El precio a veces llega con punto de miles (`"2.276"` = 2276). Tomarlo como decimal guarda $2.28. El parser trata como miles a los grupos de exactamente 3 dígitos.
 - Desde EC2 la conexión TCP se rechaza (`fetch failed`). Va por el proxy (`atomo` está en el default).

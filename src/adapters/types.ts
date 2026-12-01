@@ -111,6 +111,12 @@ export interface ScrapeResult {
    */
   zoneUsed?: string;
   promotions?: Promotion[];
+  /**
+   * Current public URL when the site renamed the slug (or moved the product)
+   * and the URL stored at ingest would 404. The worker writes it back to
+   * `supermarket_products.external_url`. Absent when the stored URL is already current.
+   */
+  canonicalUrl?: string;
   /** Optional master-catalog info — used to backfill the products table. */
   productInfo?: ProductInfo;
   /** Full normalized response from the site, kept in raw_data for forensics. */

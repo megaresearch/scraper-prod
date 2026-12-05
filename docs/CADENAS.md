@@ -221,6 +221,8 @@ El HTML no trae código de barras. La búsqueda por EAN es indirecta: se busca l
 
 Desde EC2 la conexión se cae. Está en el default del proxy.
 
+**Certificado TLS**: Sectigo DV de `maxiconsumo.com` (también cubre `www`). Venció el 2026-12-04 a las 23:59:59 GMT y el scrape del 2026-12-05 murió entero con `CERT_HAS_EXPIRED` (`fetch failed`). Rotar la IP del proxy no lo arregla. El adapter arranca con TLS estricto y, solo ante `CERT_HAS_EXPIRED` / `CERT_NOT_YET_VALID`, pasa a `rejectUnauthorized: false` para este host: por `requestTls` del proxy si hay proxy, o un `Agent` local si no. El flag es por proceso y vuelve a verificación completa cuando renueven y reinicie el worker. No toca TLS global ni entra en ese modo por un error de hostname o de CA. Si el warning vuelve a aparecer, es que no renovaron.
+
 Además del scrape web, la cadena acepta relevamiento en tienda (`config.instore`). Los mapeos cargados a mano no reemplazan a los de la web.
 
 ## Carrefour Maxi Pedido (`maxi-carrefour`)

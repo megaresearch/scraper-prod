@@ -20,10 +20,16 @@
  *
  * Caveat: EAN/GTIN is NOT exposed anywhere in the public HTML, so master
  * `products` rows for Maxiconsumo can't dedupe by EAN.
+ *
+ * TLS: their Sectigo DV lapses (expired 2026-12-04 23:59:59 GMT) and the whole
+ * chain dies with CERT_HAS_EXPIRED. Same host-scoped, date-only fallback as
+ * La Genovesa — see the TLS block below. It also has to ride the AR proxy,
+ * because a direct connection from EC2 is dropped.
  */
 
-import { fetch as undiciFetch } from 'undici';
+import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
 import { ScrapeError, describeNetworkError } from '../shared/errors.js';
+import { logger } from '../shared/logger.js';
 import { getProxyDispatcher, getFreshProxyDispatcher, usesProxy } from '../shared/proxy.js';
 import { TAXONOMY_BY_EAN, type TaxonomyEntry } from '../shared/taxonomy.js';
 import type {
@@ -80,6 +86,57 @@ function extractProductIdFromUrl(canonicalUrl: string): string | null {
 // fails the product. No-op without a proxy (a direct connection can't rotate).
 const MAX_PROXY_ROTATIONS = 3;
 
+// ---------------------------------------------------------------------------
+// TLS: tolerate an EXPIRED server certificate, scoped to this adapter only.
+//
+// Maxiconsumo's cert is a Sectigo DV they let lapse (valid_to 2026-12-04
+// 23:59:59 GMT). That took the whole chain down with CERT_HAS_EXPIRED, and
+// rotating the proxy IP cannot fix a date check. We fall back to a dispatcher
+// that skips cert validation ONLY after a cert-date error, and ONLY for this
+// host. Never NODE_TLS_REJECT_UNAUTHORIZED, and never for another chain.
+//
+// `relaxTls` starts false and is per-process, so a restart after they renew
+// goes back to full verification. We only flip it on CERT_HAS_EXPIRED /
+// CERT_NOT_YET_VALID. The relaxed dispatcher still disables hostname/CA checks
+// (undici has no "ignore dates only" switch); we refuse to enter that mode for
+// any other TLS error.
+const RELAXED_TLS = { rejectUnauthorized: false } as const;
+const certTolerantAgent = new Agent({ connect: RELAXED_TLS });
+let relaxTls = false;
+
+/** True when a fetch failed specifically because the cert's dates are invalid. */
+function isCertDateError(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== 'object' || depth > 5) return false;
+  const o = err as { code?: string; cause?: unknown; errors?: unknown[] };
+  if (o.code === 'CERT_HAS_EXPIRED' || o.code === 'CERT_NOT_YET_VALID') return true;
+  if (isCertDateError(o.cause, depth + 1)) return true;
+  if (Array.isArray(o.errors)) {
+    return o.errors.some((child) => isCertDateError(child, depth + 1));
+  }
+  return false;
+}
+
+/**
+ * Pooled dispatcher for attempt 0, a fresh exit IP after that. Once the cert
+ * date check has failed, both paths pass `rejectUnauthorized: false` — through
+ * the AR proxy's `requestTls` when the proxy is on, or a local Agent when it
+ * isn't. The shared proxy agent (other chains) is never given these options.
+ */
+function dispatcherFor(attempt: number): {
+  dispatcher?: Dispatcher;
+  close?: () => Promise<void>;
+} {
+  const tls = relaxTls ? RELAXED_TLS : undefined;
+  if (attempt > 0) {
+    const fresh = getFreshProxyDispatcher('maxiconsumo', tls);
+    if (fresh) return { dispatcher: fresh.dispatcher, close: () => fresh.close() };
+  }
+  const pooled = getProxyDispatcher('maxiconsumo', tls);
+  if (pooled) return { dispatcher: pooled };
+  if (relaxTls) return { dispatcher: certTolerantAgent };
+  return {};
+}
+
 async function fetchMaxiconsumoHtml(
   url: string,
   signal: AbortSignal | undefined,
@@ -88,14 +145,7 @@ async function fetchMaxiconsumoHtml(
   let lastError: ScrapeError | undefined;
 
   for (let attempt = 0; attempt <= maxRotations; attempt++) {
-    // Attempt 0 uses the shared pooled agent (keep-alive); later attempts each
-    // spin a fresh agent (new exit IP) and close it right after.
-    let fresh: ReturnType<typeof getFreshProxyDispatcher>;
-    let dispatcher = getProxyDispatcher('maxiconsumo');
-    if (attempt > 0) {
-      fresh = getFreshProxyDispatcher('maxiconsumo');
-      dispatcher = fresh?.dispatcher;
-    }
+    const { dispatcher, close } = dispatcherFor(attempt);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -123,13 +173,34 @@ async function fetchMaxiconsumoHtml(
             { cause: err },
           );
         }
+        // A lapsed cert is not a bad exit IP. Flip to date-tolerant TLS and
+        // repeat THIS attempt (the for-loop increment cancels the decrement)
+        // instead of burning the proxy rotations.
+        if (isCertDateError(err) && !relaxTls) {
+          relaxTls = true;
+          logger.warn(
+            { supermarket: 'maxiconsumo', host: MAXICONSUMO_HOST },
+            'Maxiconsumo TLS cert is expired/not-yet-valid — falling back to ' +
+              'cert-date-tolerant TLS for this host (reverts when they renew ' +
+              'and the process restarts)',
+          );
+          lastError = new ScrapeError(
+            'network_error',
+            `Maxiconsumo request failed: ${describeNetworkError(err)}`,
+            { cause: err },
+          );
+          attempt -= 1;
+          continue;
+        }
         // Connection-level failure — rotate to a fresh exit IP and retry when a
-        // proxy is in use; otherwise it propagates after the loop.
+        // proxy is in use; otherwise it propagates after the loop. A date error
+        // that survives the tolerant dispatcher will not be fixed by a new IP.
         lastError = new ScrapeError(
           'network_error',
           `Maxiconsumo request failed: ${describeNetworkError(err)}`,
           { cause: err },
         );
+        if (isCertDateError(err)) break;
         continue;
       }
 
@@ -165,7 +236,7 @@ async function fetchMaxiconsumoHtml(
     } finally {
       clearTimeout(timeoutId);
       if (signal) signal.removeEventListener('abort', onAbort);
-      await fresh?.close();
+      await close?.();
     }
   }
 

@@ -16,7 +16,14 @@
  */
 
 import type { Response } from 'express';
-import { db, fetchAllPages } from '../../shared/db.js';
+import { db, fetchAllPages, PG_IN_CHUNK_SIZE } from '../../shared/db.js';
+import {
+  addUtcDays,
+  cadenaLabel,
+  clientBaseMonthWindows,
+  instorePreviewRowId,
+  utcCalendarDate,
+} from './clientBaseWindow.js';
 import { ApiError } from './apiError.js';
 import { suplenciaFor } from '../../shared/suplencias.js';
 import { pesoEnCategoriaFor } from '../../shared/pesoEnCategoria.js';
@@ -210,47 +217,382 @@ export async function fetchAllClientBase(
   return all;
 }
 
+/** PostgREST query fragment we chain filters onto. */
+interface Filterable {
+  gte(column: string, value: string): Filterable;
+  lte(column: string, value: string): Filterable;
+  eq(column: string, value: string): Filterable;
+  in(column: string, values: readonly string[]): Filterable;
+}
+
 /**
- * Load the Ayudín price reference (Map keyed by code|supermarket|date) used to
- * compute IDX_VS_COMPETENCIA. Queries the same view/window/supermarket/canal as
- * the caller but scoped to the Ayudín EAN set (ignoring any single-EAN filter,
- * which would otherwise exclude the reference product). Shared by the export
- * and the /pricing endpoint so both produce identical indices.
+ * Apply the client-base filters (floor, dates, chain, channel, EAN).
+ * Chain names are uppercased to match `GET /v1/data/pricing`.
+ */
+function restrictClientBase<Q>(query: Q, filters: ClientBaseFilters): Q {
+  let q = query as unknown as Filterable;
+  q = q.gte('Fecha_Relevamiento', CLIENT_DATA_FLOOR_DATE);
+  if (filters.from) q = q.gte('Fecha_Relevamiento', filters.from);
+  if (filters.to) q = q.lte('Fecha_Relevamiento', filters.to);
+  if (filters.canal) q = q.eq('Canal', filters.canal);
+  if (filters.ean) q = q.eq('EAN', filters.ean);
+  if (filters.supermarket) {
+    const ids = filters.supermarket.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+    const first = ids[0];
+    if (ids.length === 1 && first) q = q.eq('Cadena', first);
+    else if (ids.length > 1) q = q.in('Cadena', ids);
+  }
+  return q as unknown as Q;
+}
+
+function isStatementTimeout(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === '57014'
+  );
+}
+
+function chunkIds<T>(ids: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
+  return out;
+}
+
+/** Run `fn` over `items` with a fixed number of workers. */
+async function mapPool<T, R>(items: readonly T[], workers: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const n = Math.min(Math.max(workers, 1), items.length);
+  async function worker(): Promise<void> {
+    for (;;) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      const item = items[index];
+      if (item === undefined) return;
+      out[index] = await fn(item);
+    }
+  }
+  if (n === 0) return out;
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  return out;
+}
+
+/**
+ * One page of `GET /v1/data/pricing`.
+ *
+ * A date-bounded read goes straight to the view (that plan finishes). A read
+ * with no dates asks the view to sort and count the whole history, and Postgres
+ * cancels it at 8s — so that path takes the latest ids with a narrow select,
+ * hydrates just those rows, and counts month by month.
+ */
+export async function loadPricingPage(args: {
+  page: number;
+  limit: number;
+  from?: string | undefined;
+  to?: string | undefined;
+  supermarket?: string | undefined;
+  canal?: string | undefined;
+  ean?: string | undefined;
+}): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+  const filters: ClientBaseFilters = {
+    from: args.from,
+    to: args.to,
+    supermarket: args.supermarket,
+    canal: args.canal,
+    ean: args.ean,
+  };
+  const offset = (args.page - 1) * args.limit;
+  if (!args.from && !args.to) return loadChunkedPricingPage(filters, offset, args.limit);
+
+  let query = db
+    .from('client_base')
+    .select('*', { count: 'exact' })
+    .order('Fecha_Relevamiento', { ascending: false })
+    .order('ID', { ascending: false })
+    .range(offset, offset + args.limit - 1);
+  query = restrictClientBase(query, filters);
+  const { data, error, count } = await query;
+  if (error && isStatementTimeout(error)) return loadChunkedPricingPage(filters, offset, args.limit);
+  if (error) throw error;
+  return { rows: (data ?? []) as Record<string, unknown>[], total: count ?? 0 };
+}
+
+/** Exact row count split by month so no single statement hits the 8s timeout. */
+async function countClientBaseByMonth(filters: ClientBaseFilters): Promise<number> {
+  const tomorrow = addUtcDays(utcCalendarDate(new Date().toISOString()), 1);
+  const from =
+    filters.from && filters.from > CLIENT_DATA_FLOOR_DATE ? filters.from : CLIENT_DATA_FLOOR_DATE;
+  const to = filters.to && filters.to < tomorrow ? filters.to : tomorrow;
+  const windows = clientBaseMonthWindows(from, to);
+  const counts = await Promise.all(
+    windows.map(async (window) => {
+      let query = db.from('client_base').select('ID', { count: 'exact', head: true });
+      query = restrictClientBase(query, { ...filters, from: window.from, to: window.to });
+      const { count, error } = await query;
+      if (error) throw error;
+      return count ?? 0;
+    }),
+  );
+  return counts.reduce((sum, n) => sum + n, 0);
+}
+
+async function loadChunkedPricingPage(
+  filters: ClientBaseFilters,
+  offset: number,
+  limit: number,
+): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+  const [idPage, total] = await Promise.all([
+    (async () => {
+      let query = db
+        .from('client_base')
+        .select('ID')
+        .order('Fecha_Relevamiento', { ascending: false })
+        .order('ID', { ascending: false })
+        .range(offset, offset + limit - 1);
+      query = restrictClientBase(query, filters);
+      const { data, error } = await query;
+      if (error) throw error;
+      return (data ?? []) as Array<{ ID: number }>;
+    })(),
+    countClientBaseByMonth(filters),
+  ]);
+
+  const ids = idPage.map((row) => row.ID);
+  if (ids.length === 0) return { rows: [], total };
+  const groups = await mapPool(chunkIds(ids, PG_IN_CHUNK_SIZE), 4, async (chunk) => {
+    const { data, error } = await db.from('client_base').select('*').in('ID', chunk);
+    if (error) throw error;
+    return (data ?? []) as Record<string, unknown>[];
+  });
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const row of groups.flat()) byId.set(String(row['ID']), row);
+  const rows = ids
+    .map((id) => byId.get(String(id)))
+    .filter((row): row is Record<string, unknown> => row !== undefined);
+  return { rows, total };
+}
+
+interface AyudinSnap {
+  id: number;
+  scraped_at: string;
+  price: number | string | null;
+  list_price: number | string | null;
+  scrape_run_id: string | null;
+  supermarket_product_id: string;
+}
+
+interface RefSortRow {
+  sortId: bigint;
+  fecha: string;
+  ean: string;
+  cadena: string;
+  price: unknown;
+}
+
+/**
+ * Ayudín prices for IDX_VS_COMPETENCIA, keyed by `code|cadena|fecha`.
+ *
+ * Reading those rows through the `client_base` view (six joins, then a filter
+ * on 91 EANs) does not finish inside Postgres' 8 second statement timeout, so
+ * `GET /v1/data/pricing` returned 500 whenever the page contained a competitor.
+ * The same rows are an indexed walk: EAN → product → active mapping → snapshots
+ * in the date window, with the publish gate applied in memory.
+ *
+ * A single-EAN filter on the caller is ignored on purpose: the reference product
+ * would otherwise be excluded and every competitor index on that page would be blank.
+ * Shared by the pricing endpoint and the export.
  */
 export async function loadAyudinPriceRef(
   filters: ClientBaseFilters,
 ): Promise<Map<string, number>> {
   const eans = ayudinEans();
   if (eans.length === 0) return new Map();
-  const view = filters.includeUnpublished ? 'client_base_preview' : 'client_base';
 
-  const rows = await fetchAllPages<Record<string, unknown>>((from, to) => {
-    let query = db
-      .from(view)
-      .select('ID, EAN, Cadena, Fecha_Relevamiento, Precio_Regular')
-      .in('EAN', eans)
-      .order('Fecha_Relevamiento', { ascending: false })
-      .order('ID', { ascending: false })
-      .range(from, to);
-    // Same client-data floor as fetchAllClientBase so the Ayudín reference can't
-    // pull a pre-floor price.
-    query = query.gte('Fecha_Relevamiento', CLIENT_DATA_FLOOR_DATE);
-    if (filters.from) query = query.gte('Fecha_Relevamiento', filters.from);
-    if (filters.to) query = query.lte('Fecha_Relevamiento', filters.to);
-    if (filters.canal) query = query.eq('Canal', filters.canal);
-    if (filters.supermarket) {
-      const ids = filters.supermarket.split(',').map((s) => s.trim()).filter(Boolean);
-      const first = ids[0];
-      if (ids.length === 1 && first) {
-        query = query.eq('Cadena', first.toUpperCase());
-      } else if (ids.length > 1) {
-        query = query.in('Cadena', ids.map((id) => id.toUpperCase()));
-      }
+  const products = await fetchAllPages<{ id: string; ean: string }>((from, to) =>
+    db
+      .from('products')
+      .select('id, ean')
+      .in('ean', eans)
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  if (products.length === 0) return new Map();
+  const eanByProduct = new Map(products.map((p) => [p.id, p.ean]));
+
+  const mappings = (
+    await mapPool(chunkIds(products.map((p) => p.id), PG_IN_CHUNK_SIZE), 4, (ids) =>
+      fetchAllPages<{ id: string; product_id: string; supermarket_id: string }>((from, to) =>
+        db
+          .from('supermarket_products')
+          .select('id, product_id, supermarket_id')
+          .in('product_id', ids)
+          .eq('is_active', true)
+          // Stable order: paging without ORDER BY skips rows past the first 1000.
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+    )
+  ).flat();
+
+  const { data: supersRaw, error: superErr } = await db
+    .from('supermarkets')
+    .select('id, name, cadena_display_name, canal, is_active');
+  if (superErr) throw superErr;
+  const wantedChains = filters.supermarket
+    ? filters.supermarket.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+    : null;
+  const supers = new Map<string, { cadena: string }>();
+  for (const s of supersRaw ?? []) {
+    if (!s.is_active) continue;
+    const cadena = cadenaLabel(s.name as string, s.cadena_display_name as string | null);
+    if (wantedChains && !wantedChains.includes(cadena)) continue;
+    if (filters.canal && s.canal !== filters.canal) continue;
+    supers.set(s.id as string, { cadena });
+  }
+
+  const liveMappings = mappings.filter((m) => supers.has(m.supermarket_id));
+  const fromDate =
+    filters.from && filters.from > CLIENT_DATA_FLOOR_DATE ? filters.from : CLIENT_DATA_FLOOR_DATE;
+  const fromIso = new Date(`${fromDate}T00:00:00.000Z`).toISOString();
+  const toIso = filters.to ? new Date(`${addUtcDays(filters.to, 1)}T00:00:00.000Z`).toISOString() : null;
+
+  const snapGroups = await mapPool(chunkIds(liveMappings.map((m) => m.id), PG_IN_CHUNK_SIZE), 4, (ids) =>
+    fetchAllPages<AyudinSnap>((from, to) => {
+      let query = db
+        .from('price_snapshots')
+        .select('id, scraped_at, price, list_price, scrape_run_id, supermarket_product_id')
+        .in('supermarket_product_id', ids)
+        .gte('scraped_at', fromIso)
+        .neq('status', 'scrape_failed')
+        .order('id', { ascending: false })
+        .range(from, to);
+      if (toIso) query = query.lt('scraped_at', toIso);
+      return query;
+    }),
+  );
+  const snaps = snapGroups.flat();
+
+  const runIds = [...new Set(snaps.map((s) => s.scrape_run_id).filter((id): id is string => !!id))];
+  const publishedRuns = new Set<string>();
+  if (!filters.includeUnpublished && runIds.length > 0) {
+    const runGroups = await mapPool(chunkIds(runIds, PG_IN_CHUNK_SIZE), 4, (ids) =>
+      fetchAllPages<{ id: string; review_status: string }>((from, to) =>
+        db
+          .from('scrape_runs')
+          .select('id, review_status')
+          .in('id', ids)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+    );
+    for (const run of runGroups.flat()) {
+      if (run.review_status === 'published') publishedRuns.add(run.id);
     }
+  }
+
+  const mappingById = new Map(liveMappings.map((m) => [m.id, m]));
+  const rows: RefSortRow[] = [];
+  for (const snap of snaps) {
+    if (
+      !filters.includeUnpublished &&
+      snap.scrape_run_id !== null &&
+      !publishedRuns.has(snap.scrape_run_id)
+    ) {
+      continue;
+    }
+    const mapping = mappingById.get(snap.supermarket_product_id);
+    if (!mapping) continue;
+    const chain = supers.get(mapping.supermarket_id);
+    const ean = eanByProduct.get(mapping.product_id);
+    if (!chain || !ean) continue;
+    const fecha = utcCalendarDate(snap.scraped_at);
+    if (!fecha || fecha < CLIENT_DATA_FLOOR_DATE) continue;
+    if (filters.from && fecha < filters.from) continue;
+    if (filters.to && fecha > filters.to) continue;
+    rows.push({
+      sortId: BigInt(snap.id),
+      fecha,
+      ean,
+      cadena: chain.cadena,
+      price: snap.list_price ?? snap.price,
+    });
+  }
+
+  if (filters.includeUnpublished) {
+    rows.push(...(await pendingAyudinRows(eans, eanByProduct, supers, fromIso, toIso, filters)));
+  }
+
+  rows.sort((a, b) => {
+    if (a.fecha !== b.fecha) return a.fecha < b.fecha ? 1 : -1;
+    if (a.sortId === b.sortId) return 0;
+    return a.sortId < b.sortId ? 1 : -1;
+  });
+  return buildAyudinPriceRef(
+    rows.map((row) => ({
+      EAN: row.ean,
+      Cadena: row.cadena,
+      Fecha_Relevamiento: row.fecha,
+      Precio_Regular: row.price,
+    })),
+  );
+}
+
+/**
+ * Pending in-store entries are a second branch of `client_base_preview` (no
+ * snapshot yet). Only the operator preview export includes them.
+ */
+async function pendingAyudinRows(
+  eans: string[],
+  eanByProduct: Map<string, string>,
+  supers: Map<string, { cadena: string }>,
+  fromIso: string,
+  toIso: string | null,
+  filters: ClientBaseFilters,
+): Promise<RefSortRow[]> {
+  const eanSet = new Set(eans);
+  const entries = await fetchAllPages<{
+    id: string;
+    ean: string;
+    price: number | string | null;
+    created_at: string;
+    product_id: string | null;
+    supermarket_id: string;
+  }>((from, to) => {
+    let query = db
+      .from('instore_price_entries')
+      .select('id, ean, price, created_at, product_id, supermarket_id')
+      .eq('review_status', 'pending')
+      .gte('created_at', fromIso)
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (toIso) query = query.lt('created_at', toIso);
     return query;
   });
 
-  return buildAyudinPriceRef(rows);
+  const out: RefSortRow[] = [];
+  for (const entry of entries) {
+    const chain = supers.get(entry.supermarket_id);
+    if (!chain) continue;
+    const ean =
+      (entry.product_id ? eanByProduct.get(entry.product_id) : undefined) ??
+      (eanSet.has(entry.ean) ? entry.ean : undefined);
+    if (!ean) continue;
+    const fecha = utcCalendarDate(entry.created_at);
+    if (!fecha || fecha < CLIENT_DATA_FLOOR_DATE) continue;
+    if (filters.from && fecha < filters.from) continue;
+    if (filters.to && fecha > filters.to) continue;
+    out.push({
+      sortId: instorePreviewRowId(entry.id),
+      fecha,
+      ean,
+      cadena: chain.cadena,
+      price: entry.price,
+    });
+  }
+  return out;
 }
 
 /** Quote a CSV cell only when it contains a delimiter, quote, or newline. */

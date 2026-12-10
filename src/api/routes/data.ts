@@ -36,10 +36,10 @@ import { baDayRangeUtc } from '../../instore/dates.js';
 import {
   fetchAllClientBase,
   loadAyudinPriceRef,
+  loadPricingPage,
   toCsv,
   writeXlsx,
   todayInBuenosAires,
-  CLIENT_DATA_FLOOR_DATE,
 } from '../lib/exportClientBase.js';
 import {
   toPriceData,
@@ -76,55 +76,64 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
   const q = parsed.data;
   const page = q.page;
   const limit = q.limit;
-  const offset = (page - 1) * limit;
 
-  let query = db
-    .from('client_base')
-    .select('*', { count: 'exact' })
-    .order('Fecha_Relevamiento', { ascending: false })
-    .order('ID', { ascending: false })
-    .range(offset, offset + limit - 1);
+  // When the caller already bounded the dates, the Ayudín reference can run
+  // alongside the page read. With no dates we don't know which days the page
+  // will contain until that read returns.
+  let refError: unknown;
+  const datedRef =
+    q.from || q.to
+      ? loadAyudinPriceRef({
+          from: q.from,
+          to: q.to,
+          supermarket: q.supermarket,
+          canal: q.canal,
+        }).catch((err: unknown) => {
+          refError = err;
+          return new Map<string, number>();
+        })
+      : null;
 
-  // Hard client-data floor (hide everything on/before 2026-07-30).
-  query = query.gte('Fecha_Relevamiento', CLIENT_DATA_FLOOR_DATE);
-  if (q.from) query = query.gte('Fecha_Relevamiento', q.from);
-  if (q.to) query = query.lte('Fecha_Relevamiento', q.to);
+  // The view's full-history sort + exact count exceeds Postgres' 8s statement
+  // timeout. loadPricingPage keeps a date-bounded read on the view and, with no
+  // dates, pages by id and counts month by month.
+  const { rows, total } = await loadPricingPage({
+    page,
+    limit,
+    from: q.from,
+    to: q.to,
+    supermarket: q.supermarket,
+    canal: q.canal,
+    ean: q.ean,
+  });
 
-  if (q.supermarket) {
-    const ids = q.supermarket.split(',').map((s) => s.trim()).filter(Boolean);
-    const first = ids[0];
-    if (ids.length === 1 && first) {
-      query = query.eq('Cadena', first.toUpperCase());
-    } else if (ids.length > 1) {
-      query = query.in('Cadena', ids.map((id) => id.toUpperCase()));
+  // IDX_VS_COMPETENCIA needs the Ayudín price of each competitor's counterpart,
+  // which may live on another page but always on the same date and chain.
+  let idxRef: Map<string, number> | undefined;
+  if (rows.some((r) => isCompetitorEan(String(r['EAN'] ?? '')))) {
+    if (datedRef) {
+      idxRef = await datedRef;
+      if (refError) throw refError;
+    } else {
+      const fechas = rows
+        .map((r) => String(r['Fecha_Relevamiento'] ?? ''))
+        .filter((d) => d.length > 0)
+        .sort();
+      const from = fechas[0];
+      const to = fechas[fechas.length - 1];
+      if (from && to) {
+        idxRef = await loadAyudinPriceRef({
+          from,
+          to,
+          supermarket: q.supermarket,
+          canal: q.canal,
+        });
+      }
     }
   }
 
-  if (q.canal) query = query.eq('Canal', q.canal);
-  if (q.ean) query = query.eq('EAN', q.ean);
-
-  const { data, error, count } = await query;
-  // On a DB error we throw: the global error handler renders the client-format
-  // error envelope ({ ProcesadoOk: false, ... }) for this path.
-  if (error) throw error;
-
-  const rows = (data ?? []) as Record<string, unknown>[];
-
-  // IDX_VS_COMPETENCIA needs the Ayudín price of each competitor's counterpart,
-  // which may live on another page. Only build the (scoped) reference when this
-  // page actually has competitor rows, so non-competitor pages pay nothing.
-  let idxRef: Map<string, number> | undefined;
-  if (rows.some((r) => isCompetitorEan(String(r['EAN'] ?? '')))) {
-    idxRef = await loadAyudinPriceRef({
-      from: q.from,
-      to: q.to,
-      supermarket: q.supermarket,
-      canal: q.canal,
-    });
-  }
-
   const priceData = rows.map((row) => toPriceData(row, idxRef));
-  res.json(clientPricingSuccess(priceData, buildPaginacion(page, limit, count ?? 0)));
+  res.json(clientPricingSuccess(priceData, buildPaginacion(page, limit, total)));
 });
 
 // =============================================================================

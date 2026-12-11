@@ -36,6 +36,7 @@ import { runWithGeoFallback } from './geo-retry.js';
 import { resolveRegionId, withRegion } from './vtex-region.js';
 import { pickStoreOffer } from './vtex-sellers.js';
 import { loadCencosudPromotions } from './cencosud-promotions.js';
+import { vtexTeaserPromotion } from './promoOrder.js';
 import type { Zone } from './zones.js';
 
 // =============================================================================
@@ -297,20 +298,9 @@ function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
   for (const teaser of offer.PromotionTeasers ?? []) {
     if (!teaser?.Name) continue;
 
-    // Classify for the UI/forensics only — none of these set a price field.
-    //   payment_method: card/financing ("Tarjeta Cencosud 15%", "Galicia 20%")
-    //   bundle:         multi-unit ("2do al 70% …", MinimumQuantity > 1)
-    //   discount:       any other teaser (still informational — see note above)
-    const isPaymentMethod = /tarjeta|cred[ií]to|d[eé]bito|prepaga|naranja|cabal|amex|visa|master|santander|galicia|bna|bsf|cencosud/i.test(
-      teaser.Name,
-    );
-    const isMultiUnit = (teaser.Conditions?.MinimumQuantity ?? 0) > 1;
-
-    out.push({
-      type: isPaymentMethod ? 'payment_method' : isMultiUnit ? 'bundle' : 'discount',
-      description: teaser.Name,
-      raw: teaser,
-    });
+    // Text only. Flattening puts the product promo in slot 1 and the card in slot 2.
+    const promo = vtexTeaserPromotion(teaser.Name, teaser.Conditions?.MinimumQuantity);
+    out.push({ ...promo, raw: teaser });
   }
   return out;
 }

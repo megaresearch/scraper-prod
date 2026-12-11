@@ -43,14 +43,38 @@ describe('discountPctToFraction', () => {
 });
 
 describe('flattenPromotions', () => {
-  it('stores a 15% discount as the fraction 0.15 (the overflow regression)', () => {
+  it('stores a 15% shelf discount as the fraction 0.15 (the overflow regression)', () => {
     const flat = flattenPromotions(
-      [promo({ description: 'Tarjeta Carrefour 15%', discountPct: 15 })],
+      [promo({ description: '15% off', discountPct: 15 })],
       1000,
     );
     expect(flat.unit_discount).toBe(0.15);
     // and must be small enough to fit numeric(5,4)
     expect(Math.abs(flat.unit_discount as number)).toBeLessThan(10);
+  });
+
+  it('keeps a card deal out of the offer price and behind the product promo', () => {
+    const flat = flattenPromotions(
+      [
+        promo({
+          type: 'payment_method',
+          description: 'Tarjeta Carrefour 15%',
+          discountPct: 15,
+        }),
+        promo({
+          type: 'payment_method',
+          description: 'Cuenta Digital Carrefour 15% Off Viernes',
+          discountPct: 15,
+        }),
+        promo({ description: 'PROMO-2do al 70% Max 8 unidades' }),
+      ],
+      3239,
+    );
+    expect(flat.promotion_1).toBe('PROMO-2do al 70% Max 8 unidades');
+    expect(flat.promotion_2).toBe('Tarjeta Carrefour 15%');
+    expect(flat.offer_price_1).toBeNull();
+    expect(flat.offer_price_2).toBeNull();
+    expect(flat.unit_discount).toBeNull();
   });
 
   it('computes offer price from a percentage discount (not as a fraction)', () => {

@@ -30,6 +30,7 @@ import type {
   ScrapeResult,
   SupermarketAdapter,
 } from './types.js';
+import { vtexTeaserPromotion } from './promoOrder.js';
 import { vtexSearchByEan } from './vtex-search.js';
 import { runWithGeoFallback } from './geo-retry.js';
 import { resolveRegionId, withRegion } from './vtex-region.js';
@@ -249,20 +250,10 @@ function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
   for (const teaser of offer.PromotionTeasers ?? []) {
     if (!teaser?.Name) continue;
 
-    // Classify for the UI/forensics only — none of these set a price field.
-    //   payment_method: card/financing ("Tarjeta Carrefour 15%", "Naranja 20%")
-    //   bundle:         multi-unit ("PROMO-2do al 70% …", MinimumQuantity > 1)
-    //   discount:       any other teaser (still informational — see note above)
-    const isPaymentMethod = /tarjeta|cred[ií]to|d[eé]bito|prepaga|naranja|cabal|amex|visa|master|santander|galicia|bna|bsf/i.test(
-      teaser.Name,
-    );
-    const isMultiUnit = (teaser.Conditions?.MinimumQuantity ?? 0) > 1;
-
-    out.push({
-      type: isPaymentMethod ? 'payment_method' : isMultiUnit ? 'bundle' : 'discount',
-      description: teaser.Name,
-      raw: teaser,
-    });
+    // Text only — no discountPct / offerPrice. Slot order is applied when the
+    // snapshot is flattened (product promo, then card / cuenta digital).
+    const promo = vtexTeaserPromotion(teaser.Name, teaser.Conditions?.MinimumQuantity);
+    out.push({ ...promo, raw: teaser });
   }
   return out;
 }

@@ -14,6 +14,7 @@
  * crash the whole snapshot insert.
  */
 
+import { isPaymentPromo, orderClientPromotions } from '../adapters/promoOrder.js';
 import type { Promotion } from '../adapters/types.js';
 
 export interface FlatPromotions {
@@ -57,12 +58,14 @@ export function flattenPromotions(
   promotions: Promotion[] | undefined,
   regularPrice: number,
 ): FlatPromotions {
-  const promos = promotions ?? [];
+  // Product promo in slot 1, card/account in slot 2. A card listed first by
+  // the site must not push "2do al 70%" off the two columns.
+  const promos = orderClientPromotions(promotions ?? []);
   const p1 = promos[0];
   const p2 = promos[1];
 
   const computeOfferPrice = (promo: Promotion | undefined): number | null => {
-    if (!promo) return null;
+    if (!promo || isPaymentPromo(promo)) return null;
     // Prefer the exact discounted price when the site published it directly
     // (e.g. Coto's `precioDescuento`) — no rounding from a percentage.
     if (
@@ -83,9 +86,10 @@ export function flattenPromotions(
     return null;
   };
 
-  // Unit discount = largest percentage discount across all promotions.
+  // Unit discount = largest shelf discount. Card and account deals are excluded.
   let maxDiscountPct: number | null = null;
   for (const promo of promos) {
+    if (isPaymentPromo(promo)) continue;
     if (promo.discountPct != null && promo.discountPct > 0) {
       if (maxDiscountPct === null || promo.discountPct > maxDiscountPct) {
         maxDiscountPct = promo.discountPct;

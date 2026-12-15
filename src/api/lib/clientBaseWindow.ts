@@ -1,5 +1,5 @@
 /**
- * Pure date helpers for the client pricing feed.
+ * Pure date and chain-label helpers for the client pricing feed.
  *
  * Kept out of exportClientBase.ts so unit tests don't open a database connection.
  */
@@ -49,6 +49,48 @@ export function utcCalendarDate(iso: string): string {
 /** Same label the client_base view exposes as Cadena. */
 export function cadenaLabel(name: string, displayName: string | null | undefined): string {
   return displayName ?? name.toUpperCase();
+}
+
+/** The `supermarkets` columns the Cadena label comes from. */
+export interface ChainLabelSource {
+  id: string;
+  name: string;
+  cadena_display_name: string | null;
+}
+
+/** Values of the client's `supermarket` comma list, trimmed, blanks dropped. */
+export function supermarketFilterValues(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Cadena labels to filter client_base by, for the values of the client's
+ * `supermarket` list.
+ *
+ * A value may be a chain id (`maxi-carrefour`) or a Cadena label
+ * (`MAXI CARREFOUR`), in any case. The id becomes its chain's label, the same
+ * one the view shows. The value uppercased always stays in too: that is the
+ * whole filter from before ids were accepted, so a label matches exactly as it
+ * did, and a value that is neither matches no row (an empty page, not an error).
+ */
+export function cadenasForSupermarketFilter(
+  values: readonly string[],
+  chains: readonly ChainLabelSource[],
+): string[] {
+  const labels = new Set<string>();
+  for (const value of values) {
+    const wanted = value.toUpperCase();
+    labels.add(wanted);
+    for (const chain of chains) {
+      const label = cadenaLabel(chain.name, chain.cadena_display_name);
+      if (chain.id.toUpperCase() === wanted || label.toUpperCase() === wanted) labels.add(label);
+    }
+  }
+  return [...labels];
 }
 
 /**

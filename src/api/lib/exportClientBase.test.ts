@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   cadenaLabel,
+  cadenasForSupermarketFilter,
   clientBaseMonthWindows,
   instorePreviewRowId,
+  supermarketFilterValues,
   utcCalendarDate,
+  type ChainLabelSource,
 } from './clientBaseWindow.js';
 
 describe('clientBaseMonthWindows', () => {
@@ -40,6 +43,57 @@ describe('cadenaLabel', () => {
   it('prefers the display name and otherwise uppercases the chain name', () => {
     expect(cadenaLabel('Coto', 'COTO')).toBe('COTO');
     expect(cadenaLabel('Coto', null)).toBe('COTO');
+  });
+});
+
+describe('supermarket filter', () => {
+  const chains: ChainLabelSource[] = [
+    { id: 'maxi-carrefour', name: 'Carrefour Maxi Pedido', cadena_display_name: 'MAXI CARREFOUR' },
+    { id: 'la-anonima', name: 'La Anónima', cadena_display_name: 'LA ANONIMA' },
+    { id: 'coto', name: 'Coto Digital', cadena_display_name: 'COTO' },
+    { id: 'mami', name: 'Mami', cadena_display_name: null },
+  ];
+  const labels = (raw: string) => cadenasForSupermarketFilter(supermarketFilterValues(raw), chains);
+
+  it('splits the comma list, trimming and dropping blanks', () => {
+    expect(supermarketFilterValues(' coto , ,maxi-carrefour,')).toEqual(['coto', 'maxi-carrefour']);
+    expect(supermarketFilterValues(' , ')).toEqual([]);
+    expect(supermarketFilterValues(undefined)).toEqual([]);
+  });
+
+  it('turns a chain id into the Cadena label the view shows', () => {
+    expect(labels('maxi-carrefour')).toContain('MAXI CARREFOUR');
+    expect(labels('la-anonima')).toContain('LA ANONIMA');
+    // No display name: the view uppercases the name.
+    expect(labels('mami')).toEqual(['MAMI']);
+  });
+
+  it('keeps a Cadena label as before', () => {
+    expect(labels('MAXI CARREFOUR')).toEqual(['MAXI CARREFOUR']);
+    expect(labels('COTO')).toEqual(['COTO']);
+  });
+
+  it('mixes ids and labels in one list', () => {
+    const out = labels('maxi-carrefour,LA ANONIMA,coto');
+    expect(out).toEqual(expect.arrayContaining(['MAXI CARREFOUR', 'LA ANONIMA', 'COTO']));
+  });
+
+  it('ignores case in ids and labels', () => {
+    expect(labels('Maxi-Carrefour')).toContain('MAXI CARREFOUR');
+    expect(labels('maxi carrefour')).toEqual(['MAXI CARREFOUR']);
+    expect(labels('La Anonima')).toEqual(['LA ANONIMA']);
+  });
+
+  it('keeps an unknown value as an uppercased label that matches no chain', () => {
+    expect(labels('no-such-chain')).toEqual(['NO-SUCH-CHAIN']);
+    const known = new Set(chains.map((c) => cadenaLabel(c.name, c.cadena_display_name)));
+    expect(labels('maxi-carrefour,no-such-chain').filter((l) => known.has(l))).toEqual(['MAXI CARREFOUR']);
+  });
+
+  it('matches a label shown in mixed case, which the uppercase-only filter missed', () => {
+    const mixed: ChainLabelSource[] = [{ id: 'tienda', name: 'Tienda', cadena_display_name: 'Tienda Sur' }];
+    expect(cadenasForSupermarketFilter(['TIENDA SUR'], mixed)).toContain('Tienda Sur');
+    expect(cadenasForSupermarketFilter(['tienda'], mixed)).toContain('Tienda Sur');
   });
 });
 

@@ -97,7 +97,7 @@ primera página con el conjunto de datos más reciente.
 | `limit` | entero | `100` | Cantidad de registros por página (máximo `1000`). |
 | `from` | fecha `YYYY-MM-DD` | — | Fecha de relevamiento desde (inclusive). |
 | `to` | fecha `YYYY-MM-DD` | — | Fecha de relevamiento hasta (inclusive). |
-| `supermarket` | texto | — | Cadena/s a filtrar. Admite múltiples separadas por coma, ej. `coto,carrefour`. |
+| `supermarket` | texto | — | Cadena/s a filtrar, por su identificador (ej. `maxi-carrefour`) o por el nombre que figura en el campo `Cadena` (ej. `MAXI CARREFOUR`), sin distinguir mayúsculas de minúsculas. Admite múltiples separadas por coma y se pueden combinar ambas formas, ej. `coto,carrefour` o `maxi-carrefour,LA ANONIMA`. Un valor que no corresponde a ninguna cadena no devuelve registros. |
 | `canal` | texto | — | Canal a filtrar, ej. `SPM NACIONAL`, `SPM REGIONAL`, `MAY NACIONAL`. |
 | `ean` | texto | — | Filtra por un EAN puntual. |
 

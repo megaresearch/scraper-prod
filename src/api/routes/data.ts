@@ -37,6 +37,7 @@ import {
   fetchAllClientBase,
   loadAyudinPriceRef,
   loadPricingPage,
+  resolveCadenaFilter,
   toCsv,
   writeXlsx,
   todayInBuenosAires,
@@ -57,7 +58,10 @@ const PricingQuery = z.object({
   limit: z.coerce.number().int().min(1).max(1000).default(100),
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
-  /** Comma-separated supermarket ids (e.g. "coto,carrefour"). */
+  /**
+   * Comma-separated chains, each a chain id (`maxi-carrefour`) or its Cadena
+   * label (`MAXI CARREFOUR`), any case. Unknown values match no row.
+   */
   supermarket: z.string().trim().min(1).optional(),
   canal: z.string().trim().min(1).optional(),
   ean: z.string().trim().min(1).optional(),
@@ -76,6 +80,7 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
   const q = parsed.data;
   const page = q.page;
   const limit = q.limit;
+  const cadenas = await resolveCadenaFilter(q.supermarket);
 
   // When the caller already bounded the dates, the Ayudín reference can run
   // alongside the page read. With no dates we don't know which days the page
@@ -86,7 +91,7 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
       ? loadAyudinPriceRef({
           from: q.from,
           to: q.to,
-          supermarket: q.supermarket,
+          cadenas,
           canal: q.canal,
         }).catch((err: unknown) => {
           refError = err;
@@ -102,7 +107,7 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
     limit,
     from: q.from,
     to: q.to,
-    supermarket: q.supermarket,
+    cadenas,
     canal: q.canal,
     ean: q.ean,
   });
@@ -125,7 +130,7 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
         idxRef = await loadAyudinPriceRef({
           from,
           to,
-          supermarket: q.supermarket,
+          cadenas,
           canal: q.canal,
         });
       }
@@ -146,7 +151,7 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
 //   ?format=xlsx|csv        file type (default xlsx)
 //   ?date=2026-06-11        single day (shorthand for from=to=date)
 //   ?from=...&to=...        explicit date range (on Fecha_Relevamiento)
-//   ?supermarket=coto,...   comma-separated chains
+//   ?supermarket=coto,...   comma-separated chains (chain id or Cadena label)
 //   ?canal=...  ?ean=...    channel / single EAN
 // =============================================================================
 
@@ -193,7 +198,7 @@ dataRouter.get('/export', async (req: Request, res: Response) => {
   const rows = await fetchAllClientBase({
     from,
     to,
-    supermarket: q.supermarket,
+    cadenas: await resolveCadenaFilter(q.supermarket),
     canal: q.canal,
     ean: q.ean,
     includeUnpublished: q.preview,

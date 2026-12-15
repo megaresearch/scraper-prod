@@ -539,7 +539,8 @@ export const api = {
     ),
   listSupermarkets: () =>
     request<ApiSuccess<Supermarket[]>>(`/supermarkets`),
-  listAlerts: (q: { status?: AlertStatus; severity?: AlertSeverity } = {}) =>
+  // type: one AlertType or a comma list, e.g. 'data_quality,price_anomaly'
+  listAlerts: (q: { status?: AlertStatus; severity?: AlertSeverity; type?: string } = {}) =>
     request<ApiPaginated<Alert>>(
       `/alerts?${new URLSearchParams(q as Record<string, string>)}`,
     ),
@@ -1727,6 +1728,7 @@ List alerts.
 | `status` | `"open"` \| `"acknowledged"` \| `"resolved"` | |
 | `severity` | `"info"` \| `"warning"` \| `"critical"` | |
 | `supermarket` | string | Filter by supermarket id |
+| `type` | `AlertType`, or a comma list of them | Keep alerts of these types, e.g. `data_quality,price_anomaly` for every monitoring alert. Values are the [alert types](#alert-types) (`AlertType`, legacy ones included); an unknown one is a `400 INVALID_REQUEST` |
 
 #### Response — 200 (paginated)
 
@@ -1800,6 +1802,7 @@ List alerts.
 | `price_anomaly` | Monitoring rule "Precios basura": many prices of a chain rewritten as out of stock by the anomaly cleanup (`monitor:price_garbage:<chain>`) |
 | `data_quality` | Any other monitoring rule: one alert per rule and chain (`monitor:<rule>:<chain>`, `all` when not about one chain), resolved when its findings resolve or are dismissed. See [Monitoring](#monitoring) |
 | `stock_change` | Stock status flipped *(reserved, not yet emitted)* |
+| `revista_review`, `revista_failed`, `revista_disabled`, `revista_stuck` | Magazines: a new flyer was read and waits for review; a flyer could not be processed; the daily check will not run (missing config); flyers stuck processing |
 
 ---
 

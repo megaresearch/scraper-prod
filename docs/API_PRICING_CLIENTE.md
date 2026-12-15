@@ -400,6 +400,8 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
   pero sí una situación real (sin stock, baja del catálogo), el registro se entrega
   igualmente con el `Estado` correspondiente (ver sección 5.1). Los inconvenientes
   operativos del relevamiento no se publican como registros.
+- Se entregan los productos del listado acordado con el cliente. Un producto que una cadena
+  publica con otro código de barras, o que no está en el listado, no se entrega.
 - Si el mismo día hay precio relevado en el local y precio de la web o del folleto de esa
   cadena, se entrega solo el del local, con la `Zona` de la visita. Si el producto se
   consultó más de una vez en el día, se entrega la consulta con precio, y entre dos con

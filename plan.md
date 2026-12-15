@@ -169,6 +169,11 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- (uq_supermarket_products_one_active_web; in-store and flyer mappings not
 -- counted). Applied after the repeated mappings are cleaned up; it refuses to
 -- run while any remain. Writers warn instead (src/ingest/webMapping.ts).
+-- Migration 043 (#8, decision 5): the client views keep only the listing,
+-- the base listing of src/shared/taxonomy.ts plus catalog_extra_eans. The base
+-- listing is copied to catalog_base_eans, which the API syncs at startup
+-- (src/shared/catalogBaseSync.ts; more than 10 removals at once are held back)
+-- and scripts/sync-catalog-base-eans.ts checks by hand.
 -- Rollbacks of new migrations live in migrations/rollback/.
 -- raw_data.unparsed_offer = {kind, detail}: La Reina (kind 'la-reina-oferta-det')
 -- or La Genovesa ('la-genovesa-promo-type') showed an offer the adapter doesn't

@@ -10,6 +10,7 @@ import { logger } from '../shared/logger.js';
 import { initSentry, captureError } from '../shared/sentry.js';
 import { buildApp } from './app.js';
 import { registerWebhook } from '../telegram/bot.js';
+import { syncCatalogBaseEans } from '../shared/catalogBaseSync.js';
 
 initSentry('api');
 
@@ -20,6 +21,13 @@ function main(): void {
 
   const server = app.listen(env.API_PORT, () => {
     logger.info({ port: env.API_PORT }, 'API listening');
+
+    // The client views keep only the listing (migration 043): copy the base
+    // listing of taxonomy.ts to catalog_base_eans. Best effort.
+    syncCatalogBaseEans().catch((err: unknown) => {
+      logger.error({ err }, 'catalog_base_eans sync failed');
+      captureError(err, { phase: 'catalog_base_sync' });
+    });
 
     // Register Telegram webhook after the server is ready to accept requests
     if (env.TELEGRAM_WEBHOOK_SECRET && env.API_BASE_URL) {

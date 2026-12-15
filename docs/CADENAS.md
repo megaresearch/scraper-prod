@@ -241,6 +241,11 @@ La respuesta es un fragmento HTML. Nombre, marca, EAN y categoría están en `da
 
 Promos: los productos de folleto traen `data-saleName="Folleto Maxi"` en el `.cart_button`. Algunos además muestran el regular tachado (`.p_item_card_discounted_number_price <s>$ 3.829,00</s>` y `.p_item_card_discount_percentage`). En ese caso `data-price` **ya es** el precio de promo: el tachado va a `list_price` y `data-price` queda como oferta. Sin tachado, el folleto es solo texto. Se lee solo lo que está antes de “Productos Relacionados”, porque las tarjetas relacionadas traen sus propias cucardas. “Compra mínima: 3 unidades” no es una promo.
 
+**El regular cuando no hay tachado** (decisión 3 del reporte del cliente de diciembre de 2026, `src/shared/regularPolicy.ts`). Al guardar, el worker busca el último regular de ese producto en Maxi Carrefour de los últimos 30 días (de cualquier mapeo activo; no cuentan las filas de folleto sin tachado ni las que ya tenían el regular inferido):
+
+- Con “Folleto Maxi” y sin tachado, `data-price` es la oferta: el regular conocido va a `list_price` y la fila lleva `raw_data.regular_from_history`. Sin regular en 30 días, `raw_data.regular_missing = true` y la vista deja Precio_Regular vacío.
+- Sin tachado ni promoción, una baja de más del 10 % contra ese regular también es oferta, con la misma marca (`reason: 'drop_without_struck'`). El monitoreo la marca para revisarla.
+
 ### Cómo se consigue el precio en producción
 
 Cada `PHPSESSID` está atado a **una** sucursal, y no todas tienen todos los productos. El scrape prueba, en orden, las sesiones sembradas en `supermarkets.config`:

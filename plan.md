@@ -144,6 +144,16 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- Precio_c_Oferta_1 = the sale price when marked down, and Descuento_Unitario =
 -- max(named-promo discount, markdown gap). Do NOT change `price` to mean the
 -- regular price — the regular/offer split is a view concern only.
+-- Migration 040 (decisions 1 and 3 of the December 2026 client report): when
+-- the source showed only the offer (a flyer's single price, Maxi Carrefour's
+-- "Folleto Maxi" without the struck price) the writers put the chain's last
+-- regular of the past 30 days in list_price and flag
+-- raw_data.regular_from_history = {regular, snapshot_id, scraped_at, reason};
+-- with none, raw_data.regular_missing = true and the view leaves
+-- Precio_Regular NULL with the price in Precio_c_Oferta_1. With a struck
+-- price, Precio_c_Oferta_1 = LEAST(price, offer_price_1), so a multi-unit deal
+-- priced per unit can beat a small markdown. Rules: src/shared/regularPolicy.ts.
+-- Rollbacks of new migrations live in migrations/rollback/.
 
 -- Client Price List target prices (migration 012). The client sends a periodic
 -- xlsx ("Lista de Precios") with a target price (EDP) per EAN per commercial

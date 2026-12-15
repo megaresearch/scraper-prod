@@ -617,6 +617,14 @@ show.
   down, and `promo_text` → `Promocion_1`. The frontend just sends what the
   reviewer confirms (`price` + optional `promo_price`/`promo_text`); the backend
   maps it onto the columns.
+- **A single price is an offer** (decision 3 of the December 2026 client
+  report, migration 040). Flyers rarely print the habitual price, so with one
+  price and no regular above it, the backend puts the chain's last regular of
+  the past 30 days (web, in-store or a flyer that printed it) in `list_price`
+  and flags `raw_data.regular_from_history`; with none, it flags
+  `raw_data.regular_missing` and the client sees an empty Precio_Regular with
+  the price in Precio_c_Oferta_1. "N unidades" texts (Vital, Rosental) are
+  already unit prices with a minimum quantity: nothing is divided.
 - **Price publishing (approval day only).** A regular product gets a fresh
   snapshot every day from the daily scrape, but a magazine product only gets one
   **when you approve it** — a single **run-less** snapshot dated the approval day.

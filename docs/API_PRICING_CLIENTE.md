@@ -247,8 +247,8 @@ La respuesta es un objeto con la siguiente estructura:
 | `EAN` | Sí | Código de barras (EAN-13). | `"7790520995285"` |
 | `Desc_Sku_Sitio` | Sí | Descripción del producto tal como figura en el sitio relevado. | `"DESINF.AMBIENTE LYSOFORM ORIGINAL 360 ML."` |
 | `Estado` | Sí | Estado del relevamiento del registro. `Disponible` indica un precio real; cualquier otro valor indica que ese día no hubo precio y explica el motivo (ver [Estados](#51-estados-del-registro-estado)). | `"Disponible"` |
-| `Precio_Regular` | Sí | Precio regular (de lista). **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`. | `"3648"` |
-| `Precio_c_Oferta_1` | Sí | Precio con la 1ª promoción vigente. **Vacío (`""`)** si no hay promoción. | `"2999"` |
+| `Precio_Regular` | Sí | Precio regular, el habitual de la cadena. **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`, y también en un producto disponible cuando la fuente mostró solo el precio de oferta y no hay un regular conocido de esa cadena en los últimos 30 días (ver 5.2). | `"3648"` |
+| `Precio_c_Oferta_1` | Sí | Precio con la 1ª promoción vigente. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción; si además hay precio tachado, el más bajo de los dos. **Vacío (`""`)** si no hay promoción. | `"2999"` |
 | `Precio_c_Oferta_2` | Sí | Precio con una 2ª promoción simultánea. **Vacío (`""`)** si no hay una segunda promoción. | `""` |
 | `Promocion_1` | Sí | Descripción de la 1ª promoción. **Vacío (`""`)** si no hay promoción. | `"2da unidad al 70%"` |
 | `Promocion_2` | Sí | Descripción de la 2ª promoción. **Vacío (`""`)** si no hay una segunda promoción. | `""` |
@@ -284,6 +284,22 @@ stock, o dado de baja). Solo se publican registros ya verificados.
 
 > **Recomendación:** filtrar por `Estado == "Disponible"` cuando solo se necesiten
 > precios efectivos; conservar los demás estados para auditar la continuidad de la serie.
+
+### 5.2 Cuando la fuente muestra solo el precio de oferta
+
+Algunas fuentes publican el precio de oferta sin el precio habitual: los folletos, y algunas
+páginas que muestran la oferta sin el precio tachado. En esos registros:
+
+- `Precio_Regular` lleva el último precio regular conocido del producto en esa cadena, si es de
+  los últimos 30 días, y `Precio_c_Oferta_1` lleva el precio de oferta.
+- Si no hay un regular de los últimos 30 días, `Precio_Regular` viene **vacío (`""`)** aunque
+  `Estado` sea `"Disponible"`, y el precio está en `Precio_c_Oferta_1`. `DIFF_VS_EDP` e
+  `IDX_VS_COMPETENCIA`, que se calculan con el regular, también vienen vacíos.
+
+| Fuente | `Precio_Regular` | `Precio_c_Oferta_1` | `Promocion_1` |
+|--------|------------------|---------------------|---------------|
+| Folleto a $2.199; regular de la cadena hace 10 días: $3.229 | `"3229"` | `"2199"` | `"Folleto"` |
+| Folleto a $2.199; sin regular en los últimos 30 días | `""` | `"2199"` | `"Folleto"` |
 
 ---
 

@@ -20,6 +20,8 @@
 import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
 import { lookupCatalog } from '../shared/catalog.js';
+import { loadLastKnownRegular } from '../shared/regularHistory.js';
+import { decideFlyerRegular } from '../shared/regularPolicy.js';
 import type { TaxonomyEntry } from '../shared/taxonomy.js';
 import { ensureMasterProductForEan } from '../instore/resolve.js';
 import { deleteMagazineImages } from './storage.js';
@@ -225,10 +227,51 @@ export interface EnsureTodaySnapshotArgs {
  * Ensure exactly ONE run-less revista snapshot for this mapping on today's
  * Buenos Aires calendar day. Updates in-place if one already exists.
  */
+/**
+ * Decision 3: a flyer's single price is an offer. Its regular is the last one
+ * known for the product in the chain (30 days), or empty when there is none.
+ */
+async function applyFlyerRegular(
+  supermarketProductId: string,
+  mapped: ReturnType<typeof mapSnapshotPrices>,
+): Promise<{ listPrice: number | null; offerPrice1: number | null; marks: Record<string, unknown> }> {
+  const unchanged = { listPrice: mapped.list_price, offerPrice1: mapped.offer_price_1, marks: {} };
+  if (mapped.list_price != null && mapped.list_price > mapped.price) return unchanged;
+  const sp = await db
+    .from('supermarket_products')
+    .select('product_id, supermarket_id')
+    .eq('id', supermarketProductId)
+    .maybeSingle();
+  if (sp.error) throw sp.error;
+  if (!sp.data) return unchanged;
+  const history = await loadLastKnownRegular({
+    productId: sp.data.product_id as string,
+    supermarketId: sp.data.supermarket_id as string,
+  });
+  const decision = decideFlyerRegular({
+    selling: mapped.price,
+    listPrice: mapped.list_price,
+    history,
+  });
+  const offer = mapped.offer_price_1 ?? mapped.price;
+  if (decision.kind === 'from_history') {
+    return {
+      listPrice: decision.listPrice,
+      offerPrice1: offer,
+      marks: { regular_from_history: decision.mark },
+    };
+  }
+  if (decision.kind === 'missing') {
+    return { listPrice: null, offerPrice1: offer, marks: { regular_missing: true } };
+  }
+  return unchanged;
+}
+
 export async function ensureTodayRevistaSnapshot(
   args: EnsureTodaySnapshotArgs,
 ): Promise<number> {
   const mapped = mapSnapshotPrices(args.prices);
+  const regular = await applyFlyerRegular(args.supermarketProductId, mapped);
   const today = buenosAiresDate();
   const tierUsed = args.tierUsed ?? 'ai';
   const rawSource = args.rawSource ?? 'revista';
@@ -255,21 +298,21 @@ export async function ensureTodayRevistaSnapshot(
   }
 
   const action = decideTodayWrite(todayId);
-  const rawData: Record<string, unknown> = { source: rawSource };
+  const rawData: Record<string, unknown> = { source: rawSource, ...regular.marks };
   if (args.fromSnapshotId != null) rawData.from_snapshot_id = args.fromSnapshotId;
 
   // scraped_on is set when migration 013 is present; if the column is missing
   // Postgres will error — apply 013 before deploying this writer to prod.
   const columns: Record<string, unknown> = {
     price: mapped.price,
-    list_price: mapped.list_price,
+    list_price: regular.listPrice,
     in_stock: true,
     currency: 'ARS',
     tier_used: tierUsed,
     status: 'ok',
     promotions: mapped.promotions,
     promotion_1: mapped.promotion_1,
-    offer_price_1: mapped.offer_price_1,
+    offer_price_1: regular.offerPrice1,
     raw_data: rawData,
     site_product_name: args.siteProductName,
     scraped_on: today,
@@ -1145,7 +1188,7 @@ async function approvedMappingIdsOnMagazine(magazineId: string): Promise<string[
 }
 
 const TOGGLE_SNAPSHOT_COLS =
-  'id, price, list_price, offer_price_1, promotion_1, site_product_name, scraped_at';
+  'id, price, list_price, offer_price_1, promotion_1, site_product_name, scraped_at, raw_data';
 
 /** Re-emit today's run-less revista snapshot for a mapping from its latest snapshot. */
 async function reEmitTodayFromLatest(spId: string): Promise<boolean> {
@@ -1164,16 +1207,24 @@ async function reEmitTodayFromLatest(spId: string): Promise<boolean> {
     offer_price_1: number | null;
     promotion_1: string | null;
     site_product_name: string | null;
+    raw_data: Record<string, unknown> | null;
   } | null;
   if (!snap || snap.price == null) return false;
 
+  // A regular taken from history was not on the page: re-emit the page's
+  // single price, so the regular is looked up again instead of being carried
+  // forward as if the flyer had shown it.
+  const inferred =
+    snap.raw_data?.regular_from_history != null || snap.raw_data?.regular_missing === true;
   await ensureTodayRevistaSnapshot({
     supermarketProductId: spId,
-    prices: {
-      price: snap.list_price ?? snap.price,
-      promoPrice: snap.offer_price_1,
-      promoText: snap.promotion_1,
-    },
+    prices: inferred
+      ? { price: snap.price, promoPrice: null, promoText: snap.promotion_1 }
+      : {
+          price: snap.list_price ?? snap.price,
+          promoPrice: snap.offer_price_1,
+          promoText: snap.promotion_1,
+        },
     siteProductName: snap.site_product_name,
     tierUsed: 'ai',
     rawSource: 'revista-carry-forward',

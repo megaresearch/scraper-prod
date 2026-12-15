@@ -11,6 +11,8 @@ import type { Logger } from '../shared/logger.js';
 import type { ScrapeResult } from '../adapters/types.js';
 import type { ClassifiedError } from './classifyError.js';
 import { flattenPromotions } from './promotions.js';
+import { loadLastKnownRegular } from '../shared/regularHistory.js';
+import { WEB_REGULAR_POLICIES, decideWebRegular } from '../shared/regularPolicy.js';
 
 // =============================================================================
 // Types matching DB rows we read
@@ -132,6 +134,9 @@ export interface RecordJobSuccessArgs {
   jobExecutionId: string;
   scrapeRunId: string | null;
   supermarketProductId: string;
+  /** Chain and product of the mapping: needed to look up the last regular (decision 3). */
+  supermarketId?: string;
+  productId?: string;
   result: ScrapeResult;
   durationMs: number;
   logger?: Logger;
@@ -148,7 +153,6 @@ export async function recordJobSuccess(
 ): Promise<void> {
   const { jobExecutionId, scrapeRunId, supermarketProductId, result, durationMs } = args;
   const finishedAt = new Date().toISOString();
-  const flat = flattenPromotions(result.promotions, result.price, result.listPrice);
 
   // A successful scrape can still report the product as NOT purchasable
   // (`inStock === false`). We must NOT persist its price in that case: several
@@ -161,6 +165,36 @@ export async function recordJobSuccess(
   // the original site response is still auditable.
   const outOfStock = result.inStock === false;
 
+  // Decision 3: on chains that can show an offer without the struck price,
+  // the regular is the last one known in the chain (30 days), or empty.
+  let listPrice = result.listPrice;
+  const regularMarks: Record<string, unknown> = {};
+  const policy = args.supermarketId ? WEB_REGULAR_POLICIES[args.supermarketId] : undefined;
+  if (policy && !outOfStock && args.productId && args.supermarketId) {
+    try {
+      const history = await loadLastKnownRegular({
+        productId: args.productId,
+        supermarketId: args.supermarketId,
+      });
+      const decision = decideWebRegular({
+        price: result.price,
+        listPrice,
+        promotions: result.promotions,
+        policy,
+        history,
+      });
+      if (decision.kind === 'from_history') {
+        listPrice = decision.listPrice;
+        regularMarks.regular_from_history = decision.mark;
+      } else if (decision.kind === 'missing') {
+        regularMarks.regular_missing = true;
+      }
+    } catch (err) {
+      args.logger?.warn({ err }, 'regular history lookup failed; keeping the scraped regular');
+    }
+  }
+  const flat = flattenPromotions(result.promotions, result.price, listPrice);
+
   // 1. price_snapshots row
   const snapshotInsert = db.from('price_snapshots').insert({
     supermarket_product_id: supermarketProductId,
@@ -168,7 +202,7 @@ export async function recordJobSuccess(
     scraped_at: finishedAt,
     status: outOfStock ? 'out_of_stock' : 'ok',
     price: outOfStock ? null : result.price,
-    list_price: outOfStock ? null : (result.listPrice ?? null),
+    list_price: outOfStock ? null : (listPrice ?? null),
     unit_price: outOfStock ? null : (result.unitPrice ?? null),
     unit_price_per: outOfStock ? null : (result.unitPricePer ?? null),
     in_stock: result.inStock,
@@ -181,6 +215,7 @@ export async function recordJobSuccess(
     raw_data: {
       ...(result.rawData ?? {}),
       zoneUsed: result.zoneUsed ?? 'default',
+      ...regularMarks,
     },
     offer_price_1: outOfStock ? null : flat.offer_price_1,
     offer_price_2: outOfStock ? null : flat.offer_price_2,

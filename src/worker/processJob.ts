@@ -104,6 +104,8 @@ export async function processJob(
       jobExecutionId,
       scrapeRunId: jobData.scrapeRunId,
       supermarketProductId: jobData.supermarketProductId,
+      supermarketId: input.supermarket.id,
+      productId: input.supermarketProduct.productId,
       result,
       durationMs,
       logger: log,

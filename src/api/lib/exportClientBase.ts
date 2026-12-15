@@ -382,6 +382,8 @@ interface AyudinSnap {
   list_price: number | string | null;
   scrape_run_id: string | null;
   supermarket_product_id: string;
+  /** raw_data.regular_missing: the source showed only the offer (decision 3). */
+  regular_missing: unknown;
 }
 
 interface RefSortRow {
@@ -463,7 +465,9 @@ export async function loadAyudinPriceRef(
     fetchAllPages<AyudinSnap>((from, to) => {
       let query = db
         .from('price_snapshots')
-        .select('id, scraped_at, price, list_price, scrape_run_id, supermarket_product_id')
+        .select(
+          'id, scraped_at, price, list_price, scrape_run_id, supermarket_product_id, regular_missing:raw_data->regular_missing',
+        )
         .in('supermarket_product_id', ids)
         .gte('scraped_at', fromIso)
         .neq('status', 'scrape_failed')
@@ -517,7 +521,9 @@ export async function loadAyudinPriceRef(
       fecha,
       ean,
       cadena: chain.cadena,
-      price: snap.list_price ?? snap.price,
+      // Same Precio_Regular as client_base (migration 040): empty when the
+      // source showed only the offer, so the index does not compare an offer.
+      price: snap.regular_missing === true ? null : (snap.list_price ?? snap.price),
     });
   }
 

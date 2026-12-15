@@ -171,7 +171,9 @@ This prints `Found on site: N` and the list of matching EANs. Nothing is saved.
   markdown correctly via the `client_base` view: `Precio_Regular` =
   `COALESCE(list_price, price)`, `Precio_c_Oferta_1` = the sale price, and
   `Descuento_Unitario` = the markdown gap (see `migrations/003`). So an empty
-  `promotions: []` on a discounted product is expected and fine.
+  `promotions: []` on a discounted product is expected and fine. If the chain
+  can show an offer *without* the struck price, add it to
+  `WEB_REGULAR_POLICIES` (`src/shared/regularPolicy.ts`, migration 040).
 
 ---
 

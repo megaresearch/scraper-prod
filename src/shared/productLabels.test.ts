@@ -17,7 +17,7 @@ describe('normalizeProductLabels: brand', () => {
     expect(brand('mr  musculo')).toBe('MR MUSCULO');
   });
 
-  it('takes the most frequent spelling when the listing has two (DIA x2, DÍA x1)', () => {
+  it('folds accents too: the listing writes DIA, so DÍA becomes DIA', () => {
     for (const v of ['DIA', 'DÍA', 'Día', 'dia']) expect(brand(v)).toBe('DIA');
   });
 
@@ -66,13 +66,13 @@ describe('normalizeProductLabels: the row', () => {
     expect(normalizeProductLabels({ name: 'x' })).toEqual({ name: 'x' });
   });
 
-  it('keeps every listing value as it is, except the less frequent DÍA', () => {
+  it('keeps every listing value as it is (the listing spells each label one way)', () => {
     const changed = new Set<string>();
     for (const e of TAXONOMY_BY_EAN.values()) {
       const out = normalizeProductLabels({ brand: e.brand, category: e.category });
       if (out.brand !== e.brand) changed.add(`brand ${e.brand} -> ${out.brand}`);
       if (out.category !== e.category) changed.add(`category ${e.category} -> ${out.category}`);
     }
-    expect([...changed]).toEqual(['brand DÍA -> DIA']);
+    expect([...changed]).toEqual([]);
   });
 });

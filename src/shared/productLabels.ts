@@ -11,8 +11,9 @@
  *   - any other value keeps its letters and accents, upper-cased, trimmed and
  *     single-spaced, which is how the listing writes its own.
  *
- * When the listing itself spells one label two ways ("DIA" twice, "DÍA" once),
- * the most frequent spelling wins, and the first one listed on a tie.
+ * If the listing ever spells one label two ways (it wrote "DIA" five times and
+ * "DÍA" once until list 4 of the December 2026 report settled on DIA), the
+ * most frequent spelling wins, and the first one listed on a tie.
  *
  * Pure: no DB. Runtime catalog extras are inputs here, not references.
  */

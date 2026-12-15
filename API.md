@@ -1568,20 +1568,24 @@ When a chain has several rows for the same day and zone, the in-store row wins
 other zones (Maxi Consumo in Moreno, for example) are their own series, so a
 visit day doesn't read as a jump of the web series.
 
-**Rules** (defaults exported from `priceRules.ts`, echoed in `meta.rules`):
+**Rules** (the thresholds below are the starting values; the ones in use are
+the monitoring's, editable from the panel with
+[`PUT /v1/monitor/settings/prices`](#put-v1monitorsettingskey) and echoed in
+`meta.rules.options`, so the screen and the monitoring always mark the same):
 
 | Rule                         | Fires when                                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `regular_jump`               | The regular moves **more than 20%** against the previous day with a regular, up or down (decision 6).              |
-| `regular_drop_without_offer` | The regular drops **more than 10%** and the day has no struck price, offer or product promotion: the source may have dropped the struck price. |
+| `regular_jump`               | The regular moves **more than `jumpPct`** (20%) against the previous day with a regular, up or down (decision 6). |
+| `regular_drop_without_offer` | The regular drops **more than `dropPct`** (10%) and the day has no struck price, offer or product promotion: the source may have dropped the struck price. |
 | `regular_inferred`           | The regular was carried from days back (`regular_from_history`) or left empty (`regular_missing`), decision 3.      |
 | `offer_not_below_regular`    | An offer column is equal to or above the regular.                                                                  |
-| `far_from_peers`             | The price is **50% or more** away from the median of the other chains of the same channel family (SPM/MAY) that day, with at least 2 other chains. |
+| `far_from_peers`             | The price is **`peerDeviationPct` or more** (50%) away from the median of the other chains of the same channel family (SPM/MAY) that day, with at least `minPeers` (2) other chains. |
 
 The 3 days before `from` are evaluated too, so the first day of the window can
 show a jump; only flags inside the window are returned. The whole window is
-computed once and cached for 10 minutes: changing filters or pages is served
-from memory. Against a full local dump, a cold 30-day window takes about 5.5 s
+computed once and cached for 10 minutes, per window and thresholds: changing
+filters or pages is served from memory, and a threshold changed from the panel
+applies on the next request. Against a full local dump, a cold 30-day window takes about 5.5 s
 and a 90-day one about 14.5 s with migration 045's index on `scraped_at`
 (about 7.5 s and 24.5 s without it); cached requests take a few milliseconds.
 
@@ -1834,6 +1838,8 @@ The full updated alert (same shape as list items above). `resolved_at` is set au
 
 Data-quality findings of the monitoring (`src/monitor/`, rules in [`docs/MONITOREO.md`](./docs/MONITOREO.md)), for the "Controles del día" box in Publicación. A pass runs when each run closes and again before the client's 10:30 extraction; each finding is one rule × chain × subject (usually a product) and lives across days: `first_day`…`last_day`, `days_count`. Statuses: `open`, `dismissed` ("Está bien": still found, no longer notifies) and `resolved` (the rule stopped finding it). Full-access keys only (scoped keys are rejected by their prefix).
 
+The price thresholds are not fixed in the code: they live in the database (`monitor_settings`) and are changed from the panel with [`PUT /v1/monitor/settings/prices`](#put-v1monitorsettingskey). Every pass and every price history request reads them, so `rules_version` and the rule descriptions below quote the thresholds in use.
+
 ### `GET /v1/monitor/findings`
 
 The findings present on a day (`first_day ≤ day ≤ last_day`), with their current status, grouped by rule in the rules' order. In each group the day's new findings come first.
@@ -1854,7 +1860,7 @@ The findings present on a day (`first_day ≤ day ≤ last_day`), with their cur
 {
   day: string;
   run_id: string | null;
-  rules_version: string;            // version of the rules deployed now
+  rules_version: string;            // version of the rules and thresholds in use now
   passes: Array<{                    // passes over the day, newest first
     id: string;
     phase: 'run' | 'summary' | 'backfill';
@@ -1869,7 +1875,8 @@ The findings present on a day (`first_day ≤ day ≤ last_day`), with their cur
   groups: Array<{
     // A rule id the catalog no longer knows (an old finding) comes with only
     // id and title; the rest are null.
-    rule: { id: string; title: string; group: string | null; description: string | null;
+    rule: { id: string; title: string; group: string | null;
+            description: string | null;  // quotes the thresholds in use ("más de un 20 %")
             request: string | null;  // the client request it answers ("#2"), null for capture rules
             notify: 'immediate' | 'summary' | null; severity: 'info' | 'warning' | 'critical' | null };
     counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
@@ -1929,7 +1936,7 @@ The updated `MonitorFinding` ([`examples/api/monitor-dismiss.json`](./examples/a
 
 ### `GET /v1/monitor/rules`
 
-The rule catalog, its thresholds (`src/monitor/thresholds.ts`) and, per rule, the findings opened in the window and how many were dismissed: a rule that is almost always dismissed needs tuning or turning off.
+The rule catalog, the thresholds in use (`src/monitor/thresholds.ts` with the [settings](#get-v1monitorsettings) over them) and, per rule, the findings opened in the window and how many were dismissed: a rule that is almost always dismissed needs tuning or turning off.
 
 #### Query
 
@@ -1941,9 +1948,9 @@ The rule catalog, its thresholds (`src/monitor/thresholds.ts`) and, per rule, th
 
 ```ts
 {
-  rules_version: string;           // logic version + hash of rule ids and thresholds
+  rules_version: string;           // logic version + hash of rule ids and thresholds in use
   logic_version: number;
-  thresholds: Record<string, unknown>;
+  thresholds: Record<string, unknown>;  // every family; `prices` from GET /v1/monitor/settings
   window: { days: number; from: string; to: string };
   rules: Array<{
     id: string; title: string; group: string; description: string;
@@ -1958,6 +1965,71 @@ The rule catalog, its thresholds (`src/monitor/thresholds.ts`) and, per rule, th
 ```
 
 Fixture: [`examples/api/monitor-rules.json`](./examples/api/monitor-rules.json).
+
+### `GET /v1/monitor/settings`
+
+The thresholds editable from the panel (Configuración → "Umbrales del monitoreo"). They live in the `monitor_settings` table (migration 046), one row per family of thresholds, seeded with the values the code used before. Today there is one family, `prices`: the price rules shared by the monitoring and [the price history](#get-v1price-history).
+
+| Field of `prices` | Rule | Start value | Range |
+|---|---|---|---|
+| `jumpPct` | Salto del regular (`regular_jump`): flag a regular that changes more than this percent | 20 | > 0 and ≤ 100 |
+| `dropPct` | Regular que baja sin oferta (`regular_drop_without_offer`): flag a drop larger than this percent | 10 | > 0 and ≤ 100 |
+| `peerDeviationPct` | Lejos de las otras cadenas (`far_from_peers`): flag a price this percent or more from the other chains' median | 50 | > 0 and ≤ 100 |
+| `minPeers` | Lejos de las otras cadenas: other chains with a price that day needed to judge | 2 | integer 1–10 |
+
+Every monitoring pass (when a run closes, before the 10:30 extraction, the backfill) and every price history request reads them. If the row is missing or invalid, or the table cannot be read, the code defaults (`src/monitor/thresholds.ts`) apply, with a warning in the log and Sentry, and this endpoint says so in `source` and `problem`.
+
+Full-access (panel) keys only: a scoped key, the client's included, gets `403 FORBIDDEN` here and on the `PUT`.
+
+#### Response — 200
+
+```ts
+{
+  rules_version: string;   // the version the next pass stores on its findings
+  settings: {
+    prices: MonitorSetting<{ jumpPct: number; dropPct: number; peerDeviationPct: number; minPeers: number }>;
+  };
+}
+
+interface MonitorSetting<T> {
+  key: 'prices';
+  value: T;                    // what the passes and the price history use now
+  defaults: T;                 // the code defaults (the seed of migration 046)
+  source: 'db' | 'default';    // 'default': the row is missing or invalid, see problem
+  problem: {
+    code: 'missing' | 'invalid' | 'unreadable';  // no row, a row out of range, table not readable
+    detail: string;
+  } | null;
+  updated_at: string | null;   // of the row
+  updated_by: string | null;   // API key name of whoever saved it; null = the seed
+  limits: Record<keyof T, {    // the ranges the PUT accepts
+    min: number; max: number;
+    integer: boolean;
+    min_exclusive: boolean;    // true: the value must be above min
+  }>;
+}
+```
+
+Fixture: [`examples/api/monitor-settings.json`](./examples/api/monitor-settings.json).
+
+### `PUT /v1/monitor/settings/:key`
+
+Replace one family of thresholds. Today `:key` is `prices`; any other is `404 NOT_FOUND`. The body is the whole family, every field and nothing else:
+
+```json
+{ "jumpPct": 25, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 }
+```
+
+The row records the API key's name (`updated_by`) and the time (`updated_at`). It applies from the next monitoring pass and the next price history request; the findings marked after it carry the new `rules_version`. Findings already open are not re-evaluated until the next pass. To go back to the start values, send `defaults`.
+
+#### Response — 200
+
+The same as `GET /v1/monitor/settings`, with the new values.
+
+#### Errors
+- `400 INVALID_REQUEST` — a field missing, unknown, not a number or out of its range (`details` says which)
+- `403 FORBIDDEN` — a scoped key
+- `404 NOT_FOUND` — a family not editable
 
 ---
 

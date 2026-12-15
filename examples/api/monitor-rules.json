@@ -7,7 +7,8 @@
       "missing": { "windowDays": 7, "minChainDays": 5, "chainOutageShare": 0.5, "chainOutageMin": 10 },
       "priceGarbage": { "minRows": 5, "minShare": 0.05 },
       "promosDisappeared": { "windowDays": 7, "dropThresholdPct": 50, "minBaselineSharePct": 5, "minPriced": 10, "minDays": 3 },
-      "nameMismatch": { "checkBrand": true, "checkSize": true, "sizeTolerancePct": 3, "minPeerAgreement": 0.5 }
+      "nameMismatch": { "checkBrand": true, "checkSize": true, "sizeTolerancePct": 3, "minPeerAgreement": 0.5 },
+      "prices": { "jumpPct": 20, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 }
     },
     "window": { "days": 30, "from": "2026-10-22", "to": "2026-11-20" },
     "rules": [

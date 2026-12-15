@@ -1,7 +1,8 @@
 /**
  * GET /v1/price-history against a simulated database (no Supabase): the
  * route reads client_base one bounded day at a time, joins the raw_data marks,
- * and marks Poett aerosol in Maxi Carrefour on 30/10.
+ * and marks Poett aerosol in Maxi Carrefour on 30/10. The thresholds come from
+ * monitor_settings, as the monitoring's.
  */
 
 import type { AddressInfo } from 'node:net';
@@ -24,6 +25,7 @@ const fake = vi.hoisted(() => {
     products: [],
     client_base: [],
     price_snapshots: [],
+    monitor_settings: [],
   };
 
   function run(call: Call): { data: Record<string, unknown>[]; error: null } {
@@ -167,6 +169,19 @@ function seed(): void {
   }
   fake.tables.client_base = view;
   fake.tables.price_snapshots = marks;
+  fake.tables.monitor_settings = [
+    {
+      key: 'prices',
+      value: { jumpPct: 20, dropPct: 10, peerDeviationPct: 50, minPeers: 2 },
+      updated_at: '2026-12-15T12:00:00+00:00',
+      updated_by: null,
+    },
+  ];
+}
+
+/** Reads of the window's data; the thresholds are read on every request. */
+function dataReads(): number {
+  return fake.calls.filter((c) => c.table !== 'monitor_settings').length;
 }
 
 let server: Server;
@@ -250,7 +265,7 @@ describe('GET /v1/price-history', () => {
 
   it('filters by chain, source and flags without reading again', async () => {
     await get('?to=2026-10-31&days=2');
-    const reads = fake.calls.length;
+    const reads = dataReads();
 
     const flagged = await get('?to=2026-10-31&days=2&flagged=true');
     expect(flagged.body.data.map((s: { supermarket_id: string }) => s.supermarket_id)).toEqual(['maxi-carrefour']);
@@ -268,7 +283,39 @@ describe('GET /v1/price-history', () => {
     const byRule = await get('?to=2026-10-31&days=2&rule=regular_inferred&category=aero');
     expect(byRule.body.data).toHaveLength(1);
 
-    expect(fake.calls.length).toBe(reads); // served from the cached window
+    expect(dataReads()).toBe(reads); // served from the cached window
+  });
+
+  it('marks with the thresholds of monitor_settings, and a change applies on the next request', async () => {
+    // Lavandina in Coto goes from 1000 to 1250 on 31/10: a 25 % jump.
+    const last = fake.tables.client_base!.find((r) => r.EAN === LAVANDINA && r.Fecha_Relevamiento === '2026-10-31')!;
+    last.Precio_Regular = 1250;
+    last.Precio_MasBajo = 1250;
+    const jumps = (body: { data: Array<{ ean: string; flags: Array<{ rule: string; date: string }> }> }) =>
+      body.data.find((s) => s.ean === LAVANDINA)!.flags.filter((f) => f.rule === 'regular_jump');
+
+    const seeded = await get('?to=2026-10-31&days=2');
+    expect(seeded.body.meta.rules.options).toEqual({ jumpPct: 20, dropPct: 10, peerDeviationPct: 50, minPeers: 2 });
+    expect(jumps(seeded.body)).toMatchObject([{ date: '2026-10-31' }]);
+
+    // Changed from the panel: the cached window is not reused for other thresholds.
+    fake.tables.monitor_settings![0]!.value = { jumpPct: 30, dropPct: 10, peerDeviationPct: 50, minPeers: 2 };
+    const reads = dataReads();
+    const raised = await get('?to=2026-10-31&days=2');
+    expect(raised.body.meta.rules.options.jumpPct).toBe(30);
+    expect(jumps(raised.body)).toEqual([]);
+    expect(dataReads()).toBeGreaterThan(reads);
+  });
+
+  it('uses the code defaults when the row is missing or invalid', async () => {
+    fake.tables.monitor_settings = [];
+    const missing = await get('?to=2026-10-31&days=2');
+    expect(missing.status).toBe(200);
+    expect(missing.body.meta.rules.options).toEqual({ jumpPct: 20, dropPct: 10, peerDeviationPct: 50, minPeers: 2 });
+
+    fake.tables.monitor_settings = [{ key: 'prices', value: { jumpPct: -3 }, updated_at: null, updated_by: 'x' }];
+    const invalid = await get('?to=2026-10-31&days=2');
+    expect(invalid.body.meta.rules.options.jumpPct).toBe(20);
   });
 
   it('rejects windows longer than 90 days and unknown rules', async () => {

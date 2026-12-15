@@ -22,7 +22,8 @@ import { notifyAlert } from '../alerts/notify.js';
 import { todayInBuenosAires } from '../instore/dates.js';
 import { syncMonitorAlerts, type SyncAlertsResult } from './alerts.js';
 import { loadDayRuns, loadMonitorInput, type LoadMode, type LoaderCache } from './load.js';
-import { evaluateRules, MONITOR_RULES_VERSION, type EvaluationResult } from './rules.js';
+import { evaluateRules, monitorRulesVersion, type EvaluationResult } from './rules.js';
+import { loadMonitorThresholds } from './settingsStore.js';
 import {
   finishPass,
   loadLiveFindings,
@@ -32,6 +33,7 @@ import {
   type StoreResult,
 } from './store.js';
 import { buildSummaryMessage } from './summary.js';
+import type { MonitorThresholds } from './thresholds.js';
 import type { MonitorPhase } from './types.js';
 
 export interface PassArgs {
@@ -48,6 +50,8 @@ export interface PassArgs {
   cache?: LoaderCache;
   /** Only these rules (backfill --rules). The others' findings are left as they are. */
   only?: ReadonlySet<string>;
+  /** Thresholds to use. Default: the database settings over the code defaults, read now. */
+  thresholds?: MonitorThresholds;
 }
 
 export interface PassOutcome {
@@ -69,16 +73,18 @@ export async function runMonitorPass(args: PassArgs): Promise<PassOutcome> {
   const mode = args.mode ?? (backfill ? 'historical' : 'live');
   const runId = args.runId ?? null;
   const log = logger.child({ monitor: args.phase, day: args.day, runId });
-  const passId = await startPass({ day: args.day, phase: args.phase, runId, rulesVersion: MONITOR_RULES_VERSION });
+  const thresholds = args.thresholds ?? (await loadMonitorThresholds()).thresholds;
+  const passId = await startPass({ day: args.day, phase: args.phase, runId, rulesVersion: monitorRulesVersion(thresholds) });
   const started = Date.now();
   try {
     const input = await loadMonitorInput({
       day: args.day,
       mode,
       phase: args.phase,
+      thresholds,
       ...(args.cache ? { cache: args.cache } : {}),
     });
-    const result = evaluateRules(input, { phase: args.phase, ...(args.only ? { only: args.only } : {}) });
+    const result = evaluateRules(input, { phase: args.phase, thresholds, ...(args.only ? { only: args.only } : {}) });
     const stored = await storeFindings({ day: args.day, passId, runId, result });
     let alerts: SyncAlertsResult | null = null;
     if (args.alerts ?? !backfill) {
@@ -110,6 +116,7 @@ export async function runMonitorPass(args: PassArgs): Promise<PassOutcome> {
       refreshed: stored.refreshed,
       resolved: stored.resolved.length,
       by_rule: countBy(result.findings.map((f) => f.ruleId)),
+      price_thresholds: thresholds.prices,
       alerts,
       ms: Date.now() - started,
     };

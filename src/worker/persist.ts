@@ -148,7 +148,7 @@ export async function recordJobSuccess(
 ): Promise<void> {
   const { jobExecutionId, scrapeRunId, supermarketProductId, result, durationMs } = args;
   const finishedAt = new Date().toISOString();
-  const flat = flattenPromotions(result.promotions, result.price);
+  const flat = flattenPromotions(result.promotions, result.price, result.listPrice);
 
   // A successful scrape can still report the product as NOT purchasable
   // (`inStock === false`). We must NOT persist its price in that case: several

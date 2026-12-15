@@ -10,6 +10,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  bundleUnitFactor,
   flattenPromotions,
   discountPctToFraction,
 } from './promotions.js';
@@ -72,9 +73,10 @@ describe('flattenPromotions', () => {
     );
     expect(flat.promotion_1).toBe('PROMO-2do al 70% Max 8 unidades');
     expect(flat.promotion_2).toBe('Tarjeta Carrefour 15%');
-    expect(flat.offer_price_1).toBeNull();
+    // Poett Brisa Polar, Carrefour: two for 3239 + 971.70, so 65% each.
+    expect(flat.offer_price_1).toBe(2105.35);
     expect(flat.offer_price_2).toBeNull();
-    expect(flat.unit_discount).toBeNull();
+    expect(flat.unit_discount).toBe(0.35);
   });
 
   it('computes offer price from a percentage discount (not as a fraction)', () => {
@@ -136,5 +138,72 @@ describe('flattenPromotions', () => {
       offer_price_2: null,
       unit_discount: null,
     });
+  });
+});
+
+describe('bundleUnitFactor', () => {
+  it.each([
+    ['PROMO-2do al 70% Max 8 unidades Combinable AYUDIN-Reg-2-70-B', 0.65],
+    ['PROMO-2do al 50% Mi Crf Max 8 unidades Combinable CIF-Reg-2-50-Giga', 0.75],
+    ['2do al 80% — vigente 20/11 al 22/11', 0.6],
+    ['2da Unidad al 50%', 0.75],
+    ['50% Dto en la 2da Unidad', 0.75],
+    ['Promo 2do80 Porc (2al80descuento)', 0.6],
+    ['3x2 FOLDER 03/12 al 09/12', 2 / 3],
+    ['3X2 FOLDER 26-11 AL 02-12', 2 / 3],
+    ['2x1 — vigente 20/11 al 22/11', 0.5],
+    ['Lleva 3 Pagá 2', 2 / 3],
+  ])('prices %s', (text, factor) => {
+    expect(bundleUnitFactor(text)).toBeCloseTo(factor, 6);
+  });
+
+  it.each([
+    ['Tarjeta Carrefour 15%'],
+    ['En oferta'],
+    ['Pack 6x1L'],
+    ['Precio mayorista desde 3 u.'],
+    ['vigente 04/12 al 06/12'],
+    [''],
+  ])('leaves %s alone', (text) => {
+    expect(bundleUnitFactor(text)).toBeNull();
+  });
+});
+
+describe('flattenPromotions with a struck price', () => {
+  it('does not apply the site badge twice (La Coope "- 35%")', () => {
+    // List 8500, selling 5525: the badge is the markdown itself.
+    const flat = flattenPromotions([promo({ description: '- 35%', discountPct: 35 })], 5525, 8500);
+    expect(flat.offer_price_1).toBe(5525);
+    expect(flat.unit_discount).toBe(0.35);
+  });
+
+  it('prices a multi-unit deal on the regular and keeps the lower of the two', () => {
+    // Regular 1000, selling 900. "2do al 70%" on the regular is 650 < 900.
+    const deal = flattenPromotions([promo({ type: 'bundle', description: '2do al 70%' })], 900, 1000);
+    expect(deal.offer_price_1).toBe(650);
+    // "2do al 10%" on the regular is 950 > 900: the struck selling price wins.
+    const small = flattenPromotions([promo({ type: 'bundle', description: '2do al 10%' })], 900, 1000);
+    expect(small.offer_price_1).toBe(900);
+  });
+
+  it('ignores a list price that is not above the selling price', () => {
+    const flat = flattenPromotions([promo({ type: 'bundle', description: '3x2' })], 1200, 1200);
+    expect(flat.offer_price_1).toBe(800);
+  });
+});
+
+describe('Coto offers keep their published price', () => {
+  it('uses precioDescuento and leaves a card comment out of slot 1', () => {
+    const flat = flattenPromotions(
+      [
+        promo({ description: '20%Dto', discountPct: 20, offerPrice: 1520 }),
+        promo({ type: 'payment_method', description: 'Tarjeta Comunidad Coto 10%', discountPct: 10 }),
+      ],
+      1900,
+    );
+    expect(flat.promotion_1).toBe('20%Dto');
+    expect(flat.offer_price_1).toBe(1520);
+    expect(flat.promotion_2).toBe('Tarjeta Comunidad Coto 10%');
+    expect(flat.offer_price_2).toBeNull();
   });
 });

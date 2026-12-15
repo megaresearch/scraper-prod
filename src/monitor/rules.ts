@@ -20,7 +20,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isPaymentPromo } from '../adapters/promoOrder.js';
+import { isLoyaltyPromo, isPaymentPromo, isSecondaryPromo } from '../adapters/promoOrder.js';
 import { judgePromoHealth } from '../shared/promoHealth.js';
 import type { Severity } from '../alerts/notify.js';
 import {
@@ -56,7 +56,7 @@ import type {
 } from './types.js';
 
 /** Bump when a rule's logic changes without a threshold change. */
-export const RULES_LOGIC_VERSION = 2;
+export const RULES_LOGIC_VERSION = 3;
 
 export type RuleGroup = 'captura' | 'listado' | 'repetidas' | 'promociones' | 'precios';
 
@@ -940,12 +940,28 @@ const promosDisappeared: MonitorRule = {
   },
 };
 
+/** What kind of secondary promotion a Promoción_1 text is, or null for a product deal. */
+function secondaryKind(text: string): 'tarjeta' | 'fidelidad' | null {
+  const promo = { type: 'unknown' as const, description: text };
+  // "Tarjeta Mi Carrefour" is a card first.
+  if (isPaymentPromo(promo)) return 'tarjeta';
+  if (isLoyaltyPromo(promo)) return 'fidelidad';
+  return null;
+}
+
+/**
+ * A secondary promotion (card, payment method or loyalty program) never goes
+ * in Promoción_1: it goes in Promoción_2, and Promoción_1 stays empty when the
+ * product has no deal of its own (src/adapters/promoOrder.ts). The id keeps
+ * its first name so open findings and alert keys carry on.
+ */
 const cardInPromo1: MonitorRule = {
   meta: {
     id: 'card_in_promo1',
-    title: 'Tarjeta en Promoción_1',
+    title: 'Tarjeta o fidelidad en Promoción_1',
     group: 'promociones',
-    description: 'Promoción_1 trae una promoción de tarjeta.',
+    description:
+      'Promoción_1 trae una promoción de tarjeta, de medio de pago o de un programa de fidelidad (Mi Crf), que va en Promoción_2.',
     request: '#1',
     notify: 'summary',
     severity: 'info',
@@ -954,12 +970,14 @@ const cardInPromo1: MonitorRule = {
   },
   evaluate(input, ctx) {
     return perProduct('card_in_promo1', input.rows, ctx, (row) => {
-      if (!row.promo1 || !isPaymentPromo({ type: 'unknown', description: row.promo1 })) return null;
+      const kind = row.promo1 ? secondaryKind(row.promo1) : null;
+      if (!row.promo1 || kind === null) return null;
+      const what = kind === 'tarjeta' ? 'de tarjeta o medio de pago' : 'de fidelidad';
       return {
-        reason: `Promoción_1 trae una promoción de tarjeta: ${quote(row.promo1)}${
+        reason: `Promoción_1 trae una promoción ${what}: ${quote(row.promo1)}${
           row.promo2 ? `; Promoción_2: ${quote(row.promo2)}` : ''
         }.`,
-        values: { promotion_1: row.promo1, promotion_2: row.promo2, zone: row.zone },
+        values: { promotion_1: row.promo1, promotion_2: row.promo2, kind, zone: row.zone },
       };
     });
   },
@@ -982,7 +1000,7 @@ const promoWithoutPrice: MonitorRule = {
   evaluate(input, ctx) {
     return perProduct('promo_without_price', input.rows, ctx, (row) => {
       if (row.status !== 'ok' || row.offer1 != null || !row.promo1) return null;
-      if (isPaymentPromo({ type: 'unknown', description: row.promo1 })) return null;
+      if (isSecondaryPromo({ type: 'unknown', description: row.promo1 })) return null;
       if (!PERCENT_RE.test(row.promo1)) return null;
       return {
         reason: `${quote(row.promo1)} tiene porcentaje y Precio_c/Oferta 1 va vacío (regular ${money(row.regular)}).`,

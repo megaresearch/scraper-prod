@@ -158,7 +158,7 @@ describe('match helpers', () => {
   });
 });
 
-describe('Tarjeta en Promoción_1', () => {
+describe('Tarjeta o fidelidad en Promoción_1', () => {
   it('marks Poett Brisa Polar in Carrefour with the card deal in Promoción_1', () => {
     const data = input({
       rows: [
@@ -179,9 +179,35 @@ describe('Tarjeta en Promoción_1', () => {
       supermarketId: 'carrefour',
       productId: `prod-${EAN_POETT}`,
       ean: EAN_POETT,
-      values: { promotion_1: 'Tarjeta Carrefour 15%' },
+      values: { promotion_1: 'Tarjeta Carrefour 15%', kind: 'tarjeta' },
     });
     expect(findings[0]!.reason).toContain('Tarjeta Carrefour 15%');
+  });
+
+  it('marks a loyalty deal in Promoción_1, and leaves a secondary in Promoción_2 alone', () => {
+    const miCrf = 'PROMO-2do al 50% Mi Crf Max 8 unidades Combinable CIF-Reg-2-50-Gigante10 al 17.12';
+    const data = input({
+      rows: [
+        row({ supermarketId: 'carrefour', ean: EAN_POETT, promo1: miCrf, offer1: 2429.25 }),
+        // The new slots: no product deal, so Promoción_1 empty and the secondary in Promoción_2.
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, promo1: null, promo2: miCrf }),
+        row({ supermarketId: 'coto', ean: EAN_AYUDIN, promo1: null, promo2: 'Tarjeta Coto 10%' }),
+        // "Exclusivo online" is a sales channel: a product deal.
+        row({
+          supermarketId: 'carrefour',
+          ean: EAN_MORTIMER,
+          promo1: 'PROMO-Exclusivo online 2do al 50% Iguales-Reg-2-50-J&J1/9 al 7/9',
+        }),
+      ],
+    });
+    const { findings } = run('card_in_promo1', data);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      supermarketId: 'carrefour',
+      ean: EAN_POETT,
+      values: { promotion_1: miCrf, kind: 'fidelidad' },
+    });
+    expect(findings[0]!.reason).toContain('promoción de fidelidad');
   });
 });
 
@@ -700,7 +726,7 @@ describe('evaluateRules', () => {
     expect(evaluateRules(input(), { phase: 'run' }).version).toBe(MONITOR_RULES_VERSION);
     const tuned = { ...MONITOR_THRESHOLDS, priceGarbage: { minRows: 50, minShare: 0.5 } };
     expect(evaluateRules(input(), { phase: 'run', thresholds: tuned }).version).not.toBe(MONITOR_RULES_VERSION);
-    expect(MONITOR_RULES_VERSION).toMatch(/^2\.[0-9a-f]{8}$/);
+    expect(MONITOR_RULES_VERSION).toMatch(/^3\.[0-9a-f]{8}$/);
   });
 
   it('keys a finding by rule, chain and subject', () => {

@@ -11,7 +11,9 @@
  *   2. Canonicalize the URL (adapter-specific)
  *   3. Resolve the external_id (adapter-specific; may involve an API call)
  *   4. Look up the supermarket_products row, or create it (along with a
- *      master products row, deduped by EAN when possible)
+ *      master products row, deduped by EAN when possible). If the product
+ *      already has an active web mapping at the chain, warn and return that
+ *      one instead of creating a second (src/ingest/webMapping.ts)
  *   5. Optionally run processJob to capture a first price snapshot
  */
 
@@ -24,6 +26,13 @@ import { lookupCatalog } from '../shared/catalog.js';
 import { MARCA_TO_FABRICANTE } from '../shared/taxonomy.js';
 import { normalizeProductLabels } from '../shared/productLabels.js';
 import { processJob, type ProcessJobResult } from '../worker/processJob.js';
+import {
+  duplicateWebMappingWarning,
+  findActiveWebMapping,
+  isDuplicateWebMappingError,
+  type DuplicateWebMappingWarning,
+  type ExistingWebMapping,
+} from './webMapping.js';
 
 /** Derive the parent manufacturer from a brand name (client's brand→maker map). */
 function deriveFabricante(brand: string | null | undefined): string | undefined {
@@ -47,6 +56,11 @@ export interface EnsureResult {
   externalUrl: string;
   /** True if the supermarket_products row already existed before this call. */
   alreadyExisted: boolean;
+  /**
+   * Set when the product already had an active web mapping at this chain: no
+   * mapping was created, and the fields above describe the existing one.
+   */
+  mappingWarning?: DuplicateWebMappingWarning;
 }
 
 export interface IngestOptions {
@@ -93,6 +107,8 @@ export interface IngestResult {
   alreadyExisted: boolean;
   /** Result of the initial scrape, or null if no scrape was run. */
   scrape: ProcessJobResult | null;
+  /** See EnsureResult.mappingWarning. */
+  mappingWarning?: DuplicateWebMappingWarning;
 }
 
 /**
@@ -261,6 +277,7 @@ export async function ensureSupermarketProduct(
 
   // Reuse master product by EAN if known; otherwise insert a new master row.
   let productId: string | undefined;
+  let existingMaster = false;
   if (ean) {
     const { data, error } = await db
       .from('products')
@@ -270,6 +287,7 @@ export async function ensureSupermarketProduct(
     if (error) throw error;
     if (data) {
       productId = data.id as string;
+      existingMaster = true;
       // Backfill taxonomy on existing product if available
       if (taxonomy) {
         await db.from('products').update(normalizeProductLabels({
@@ -314,6 +332,15 @@ export async function ensureSupermarketProduct(
     logger.debug({ productId, name: info.name, ean }, 'created master product');
   }
 
+  // One active web mapping per product and chain: a master that already
+  // existed may be mapped here under another URL or SKU. Warn and return that
+  // mapping instead of creating a second one.
+  const attempted = { externalId, externalUrl: canonical };
+  if (existingMaster) {
+    const current = await findActiveWebMapping(supermarketId, productId);
+    if (current) return duplicateMapping(supermarketId, productId, current, attempted);
+  }
+
   const smpInsert = await db
     .from('supermarket_products')
     .insert({
@@ -326,13 +353,41 @@ export async function ensureSupermarketProduct(
     })
     .select('id')
     .single();
-  if (smpInsert.error) throw smpInsert.error;
+  if (smpInsert.error) {
+    // The database index said the same thing (a mapping created meanwhile).
+    if (isDuplicateWebMappingError(smpInsert.error)) {
+      const current = await findActiveWebMapping(supermarketId, productId);
+      if (current) return duplicateMapping(supermarketId, productId, current, attempted);
+    }
+    throw smpInsert.error;
+  }
 
   return {
     supermarketProductId: smpInsert.data.id as string,
     externalId,
     externalUrl: canonical,
     alreadyExisted: false,
+  };
+}
+
+/** Warn about, and return, the product's existing web mapping at this chain. */
+function duplicateMapping(
+  supermarketId: string,
+  productId: string,
+  current: ExistingWebMapping,
+  attempted: { externalId: string; externalUrl: string },
+): EnsureResult {
+  const warning = duplicateWebMappingWarning(supermarketId, current, attempted);
+  logger.warn(
+    { supermarketId, productId, existing: current, attempted },
+    'product already has an active web mapping at this chain; not creating a second one',
+  );
+  return {
+    supermarketProductId: current.supermarketProductId,
+    externalId: current.externalId,
+    externalUrl: current.externalUrl ?? attempted.externalUrl,
+    alreadyExisted: true,
+    mappingWarning: warning,
   };
 }
 
@@ -361,8 +416,9 @@ export async function ingestUrl(
 
   const skipScrape = opts.skipScrapeIfExists ?? true;
   const runInitialScrape = opts.runInitialScrape ?? true;
+  // Never scrape on a duplicate: the URL given was not mapped.
   const shouldScrape =
-    runInitialScrape && (!ensured.alreadyExisted || !skipScrape);
+    runInitialScrape && !ensured.mappingWarning && (!ensured.alreadyExisted || !skipScrape);
 
   let scrape: ProcessJobResult | null = null;
   if (shouldScrape) {
@@ -386,5 +442,6 @@ export async function ingestUrl(
     externalId: ensured.externalId,
     alreadyExisted: ensured.alreadyExisted,
     scrape,
+    ...(ensured.mappingWarning ? { mappingWarning: ensured.mappingWarning } : {}),
   };
 }

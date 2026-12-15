@@ -356,6 +356,18 @@ export interface IngestResult {
   already_existed: boolean;              // true => idempotent re-add
   scrape: { status: 'success' | 'failed' | 'retry_scheduled' } | null;
   catalog_warning: CatalogWarning | null; // null => product has a catalog EAN (labels will fill)
+  mapping_warning: MappingWarning | null; // null => the URL is (or already was) this product's mapping
+}
+
+export interface MappingWarning {
+  code: 'duplicate_web_mapping';
+  message: string;
+  existing: {                            // the active web mapping that stays (also the ids above)
+    supermarket_product_id: string;
+    external_id: string;
+    external_url: string | null;
+  };
+  attempted: { external_id: string; external_url: string }; // what was NOT mapped
 }
 
 export interface CatalogWarning {
@@ -656,7 +668,8 @@ The endpoint is **idempotent**: re-posting an already-imported URL returns `alre
     "external_id": "00012345-00012345-200",
     "already_existed": false,
     "scrape": null,
-    "catalog_warning": null
+    "catalog_warning": null,
+    "mapping_warning": null
   },
   "meta": { "ts": "..." }
 }
@@ -674,6 +687,24 @@ When `scrape_immediately: true`, the `scrape` field is an object like `{ "status
   "suggestions": [
     { "ean": "7793253003791", "score": 0.857, "confidence": "high", "description": "LAVANDINAS GEL AYUDÍN 700 ORIGINAL" }
   ]
+}
+```
+
+`mapping_warning` is set when the product (same master, matched by EAN) **already has an active web mapping at that chain** under another URL or SKU. A product has at most one active web mapping per chain, so no second mapping is created: the response is a `200` with `already_existed: true`, the ids describe the existing mapping, `scrape` is `null` even with `scrape_immediately: true`, and `mapping_warning` carries both URLs so the UI can show which one is kept. In-store (`instore-…`) and flyer (`revista-…`) mappings do not count. A paused web mapping does not block a new one. Example:
+
+```json
+"mapping_warning": {
+  "code": "duplicate_web_mapping",
+  "message": "This product already has an active web mapping at coto (https://www.cotodigital.com.ar/.../R-00012345-00012345-200); no second mapping was created.",
+  "existing": {
+    "supermarket_product_id": "8e9bcc71-...",
+    "external_id": "00012345-00012345-200",
+    "external_url": "https://www.cotodigital.com.ar/.../R-00012345-00012345-200"
+  },
+  "attempted": {
+    "external_id": "00067890-00067890-200",
+    "external_url": "https://www.cotodigital.com.ar/.../R-00067890-00067890-200"
+  }
 }
 ```
 
@@ -728,7 +759,8 @@ URLs are **deduped** within the request and processed **sequentially** so we res
         "external_id": "...",
         "already_existed": false,
         "scrape": null,
-        "catalog_warning": null
+        "catalog_warning": null,
+        "mapping_warning": null
       }
     ],
     "failures": [
@@ -739,7 +771,7 @@ URLs are **deduped** within the request and processed **sequentially** so we res
 }
 ```
 
-`results` contains every URL that *registered successfully* (whether new or already existed), each with its own `catalog_warning` (same meaning as on the single-URL endpoint). `failures` holds the rejects with the underlying error message.
+`results` contains every URL that *registered successfully* (whether new or already existed), each with its own `catalog_warning` and `mapping_warning` (same meaning as on the single-URL endpoint). A URL with a `mapping_warning` counts as `skipped`: nothing new was mapped. `failures` holds the rejects with the underlying error message.
 
 #### Errors
 
@@ -1100,6 +1132,13 @@ Poll a job: `{ jobId, scope, status, progress, chains, results, failedReason }` 
 `status ∈ queued|running|completed|failed`. `?summary=1` returns `results: []`
 and keeps `chains` for sweeps. If Redis has already dropped the job, the
 persisted summary is returned with `results: []`.
+
+A result with `result: "existed"` may carry `mappingWarning`: the URL found
+belongs to a product that already has an active web mapping at that chain under
+another URL, so no second mapping was created. Same content as `mapping_warning`
+on `POST /v1/products`, in camelCase (`existing.supermarketProductId`,
+`existing.externalId`, `existing.externalUrl`, `attempted.externalId`,
+`attempted.externalUrl`).
 
 > `GET /v1/data/coverage` (detail mode) now also returns a `paused` count and a
 > per-product `active` flag. See `docs/COVERAGE_API_GUIDE.md`.

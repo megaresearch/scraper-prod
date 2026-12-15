@@ -339,6 +339,14 @@ Per-target `result`: `ingested` (added), `existed` (already had it), `not_found`
 (searched, absent), `no_search` (chain has no EAN search — needs a manual URL),
 `error`.
 
+An `existed` target can also carry `mappingWarning` (`code: "duplicate_web_mapping"`,
+`message`, `existing`, `attempted`): the chain returned a different URL or SKU
+for a product that already has an active web mapping there. A product keeps at
+most one active web mapping per chain, so nothing was created; `existing` is the
+mapping that stays and `attempted` the URL that was not mapped. In-store and
+flyer mappings do not count. `POST /v1/products` reports the same case as
+`mapping_warning` (see `API.md`).
+
 When the job completes, the **Cobertura** view for those chains reflects the new
 `covered` products automatically — no extra call needed.
 

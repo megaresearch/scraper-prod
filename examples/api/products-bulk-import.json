@@ -15,7 +15,8 @@
         "external_id": "00045678-00045678-200",
         "already_existed": false,
         "scrape": null,
-        "catalog_warning": null
+        "catalog_warning": null,
+        "mapping_warning": null
       },
       {
         "url": "https://www.josimar.com.ar/lavandina-en-gel-original-ayudin-700cc/p",
@@ -37,7 +38,8 @@
               "description": "LAVANDINAS GEL AYUDÍN 700 ORIGINAL"
             }
           ]
-        }
+        },
+        "mapping_warning": null
       },
       {
         "url": "https://www.cotodigital.com.ar/sitios/cdigi/productos/lavandina-original-ayudin-2l/_/R-00591050-00591050-200",
@@ -47,7 +49,8 @@
         "external_id": "00591050-00591050-200",
         "already_existed": true,
         "scrape": null,
-        "catalog_warning": null
+        "catalog_warning": null,
+        "mapping_warning": null
       }
     ],
     "failures": [

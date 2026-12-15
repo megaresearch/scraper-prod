@@ -98,6 +98,9 @@ supermarket_products (
   metadata            jsonb       -- per-mapping config
   created_at          timestamptz
   UNIQUE (supermarket_id, external_id)
+  -- partial UNIQUE (supermarket_id, product_id) WHERE is_active and external_id
+  -- is not 'instore-%' / 'revista-%': one active web mapping per product and
+  -- chain. Ingest and discovery check first and warn (src/ingest/webMapping.ts)
 )
 
 -- The core data table — one row per product per scrape

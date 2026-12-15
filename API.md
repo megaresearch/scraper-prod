@@ -79,6 +79,16 @@ X-API-Key: 693385619c033a55f022b6932b30b709db1b0c7388e57cc3a09ec1c6da73cbd6
 
 Keys are issued out-of-band by the API operator. Each consumer (e.g., frontend, internal tool, partner) gets its own key. Keys are not OAuth tokens — they don't expire and don't refresh. Rotate them by issuing a new one and disabling the old one.
 
+### Scoped keys
+
+A key without scopes has full access. A key created with `--scope=<scope>` (`npm run apikey:create -- <name> --scope=<scope>`, repeatable) reaches only what its scopes allow and gets `403 FORBIDDEN` everywhere else. The scopes live in `api_keys.scopes` and their rules in `SCOPE_PREFIXES` (`src/api/middleware/auth.ts`); the create script rejects any other name.
+
+| Scope | Reaches | Used by |
+|---|---|---|
+| `in-store` | Every method under `/v1/in-store/*` (the review endpoints there still require a full-access key) | The in-store app (`instore-app` key) |
+| `promos` | Every method under `/v1/promos/*` — and `/v1/promos/*` rejects keys without it | The promotions dashboard (`promos-dashboard` key) |
+| `client-pricing` | Only `GET /v1/data/pricing`, with any query string. Not `/v1/data/export` nor any other route, and no other method on `/pricing` | The pricing client's integration (`docs/API_PRICING_CLIENTE.md`) |
+
 If a request lacks a valid key:
 
 ```json

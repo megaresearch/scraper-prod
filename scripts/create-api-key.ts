@@ -8,14 +8,16 @@
  * Usage:
  *   npx tsx --env-file=.env scripts/create-api-key.ts <name> [--scope=<scope>]
  *
- * `--scope` may be repeated. When given, the key is RESTRICTED to routes under
- * that scope (see SCOPE_PREFIXES in src/api/middleware/auth.ts); with no scope
- * flag the key has full API access. Use a scoped key for embedded/public apps.
+ * `--scope` may be repeated. When given, the key is RESTRICTED to what that
+ * scope maps to (see SCOPE_PREFIXES in src/api/middleware/auth.ts); with no
+ * scope flag the key has full API access. Use a scoped key for embedded/public
+ * apps and for the pricing client (`client-pricing`: only GET /v1/data/pricing).
  *
  * Examples:
  *   npx tsx --env-file=.env scripts/create-api-key.ts frontend-prod
  *   npx tsx --env-file=.env scripts/create-api-key.ts internal-test
  *   npx tsx --env-file=.env scripts/create-api-key.ts instore-app --scope=in-store
+ *   npx tsx --env-file=.env scripts/create-api-key.ts client-pricing --scope=client-pricing
  */
 
 import { randomBytes } from 'node:crypto';

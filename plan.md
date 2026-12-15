@@ -246,9 +246,11 @@ api_keys (
   is_active       bool
   rate_limit      int        -- requests per minute
   scopes          text[]     -- migration 009. NULL/empty = full access; else the
-                             -- key is restricted to matching route prefixes
-                             -- (e.g. {'in-store'} → only /v1/in-store/*). Used for
-                             -- the key embedded in the public in-store mobile app.
+                             -- key is restricted to what its scopes map to in
+                             -- SCOPE_PREFIXES: a route prefix ({'in-store'} → only
+                             -- /v1/in-store/*, {'promos'} → only /v1/promos/*) or
+                             -- one exact route ({'client-pricing'} → only
+                             -- GET /v1/data/pricing). See API.md "Scoped keys".
   created_at      timestamptz
   last_used_at    timestamptz
 )

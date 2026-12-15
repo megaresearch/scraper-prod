@@ -21,7 +21,9 @@ Every `/v1` request requires an API key in the `X-API-Key` header:
 X-API-Key: <key>
 ```
 
-Keys are created with `npm run apikey:create`.
+Keys are created with `npm run apikey:create`. The client's own key goes with
+`--scope=client-pricing`: it reaches only `GET /v1/data/pricing` and gets `403`
+on everything else, `/v1/data/export` included (scopes: `API.md`, "Scoped keys").
 
 ---
 

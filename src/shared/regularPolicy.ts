@@ -59,6 +59,9 @@ function toNum(value: number | string | null | undefined): number | null {
  * - a struck price above the selling price proves the struck one;
  * - a plain price proves itself, except a flyer's single price, a price under
  *   an offer badge, and a row whose regular was itself inferred.
+ *
+ * A flyer's single price the operator confirmed as the regular in the review
+ * (raw_data.regular_from_review, see src/revistas/pricing.ts) proves itself.
  */
 export function provenRegular(row: RegularCandidate): number | null {
   if (row.status !== 'ok') return null;
@@ -69,7 +72,7 @@ export function provenRegular(row: RegularCandidate): number | null {
   if (list !== null && price !== null && list > price + 0.005) return list;
   if (price === null) return null;
   const source = typeof raw.source === 'string' ? raw.source : '';
-  if (FLYER_SOURCES.has(source)) return null;
+  if (FLYER_SOURCES.has(source) && raw.regular_from_review == null) return null;
   if (OFFER_BADGE_RE.test(row.promotion_1 ?? '')) return null;
   return price;
 }

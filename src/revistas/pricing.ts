@@ -6,6 +6,8 @@
  * without Supabase or Docker.
  */
 
+import { decideFlyerRegular, type KnownRegular } from '../shared/regularPolicy.js';
+
 /** YYYY-MM-DD for a date in Argentina time (the business day the export uses). */
 export function buenosAiresDate(d: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
@@ -85,6 +87,8 @@ export interface ApprovedOverride {
   price?: number | null;
   promo_price?: number | null;
   promo_text?: string | null;
+  /** Absent or null: decision 3 picks the regular (see {@link resolveFlyerRegular}). */
+  regular?: RegularChoice | null;
 }
 
 /**
@@ -127,6 +131,259 @@ export function effectivePrices(
       override?.promoPrice !== undefined ? override.promoPrice : (extracted?.promoPrice ?? null),
     promoText:
       override?.promoText !== undefined ? override.promoText : (extracted?.promoText ?? null),
+  };
+}
+
+// =============================================================================
+// The regular of a flyer price (decision 3), and the operator's say on it
+// =============================================================================
+
+/**
+ * What the operator decided about an item's regular in the review, stored in
+ * `approved_override.regular`. Absent or null: decision 3 decides.
+ *   - `flyer_price`: the price the flyer shows is the habitual one, not an
+ *     offer (some flyers publish the regular price). It goes out as the
+ *     regular, with no offer.
+ *   - `manual`: the operator saw the regular and typed it. It goes out as the
+ *     regular, and the flyer's price as the offer.
+ */
+export type RegularChoice =
+  | { choice: 'flyer_price' }
+  | { choice: 'manual'; price: number };
+
+/** raw_data.regular_from_review: the regular came from the operator, not the rule. */
+export interface RegularFromReviewMark {
+  regular: number;
+  reason: RegularChoice['choice'];
+}
+
+/**
+ * Where the regular of a flyer row comes from:
+ *   - `flyer`: printed on the flyer (next to the offer, or as its only price
+ *     when the chain's last regular is not above it);
+ *   - `history`: the chain's last regular of the past 30 days;
+ *   - `missing`: none in 30 days, Precio_Regular goes empty;
+ *   - `review_flyer` / `review_manual`: the operator's {@link RegularChoice}.
+ */
+export type FlyerRegularSource = 'flyer' | 'history' | 'missing' | 'review_flyer' | 'review_manual';
+
+export interface FlyerRegularOutcome {
+  listPrice: number | null;
+  offerPrice1: number | null;
+  /** Keys to merge into the snapshot's raw_data. */
+  marks: Record<string, unknown>;
+  source: FlyerRegularSource;
+}
+
+/** A stored choice (jsonb), or null when it is not one. */
+export function parseRegularChoice(value: unknown): RegularChoice | null {
+  if (value == null || typeof value !== 'object') return null;
+  const v = value as { choice?: unknown; price?: unknown };
+  if (v.choice === 'flyer_price') return { choice: 'flyer_price' };
+  if (v.choice === 'manual' && typeof v.price === 'number' && v.price > 0) {
+    return { choice: 'manual', price: v.price };
+  }
+  return null;
+}
+
+/** The choice a snapshot's `regular_from_review` mark records, to write it again. */
+export function choiceFromReviewMark(mark: unknown): RegularChoice | null {
+  if (mark == null || typeof mark !== 'object') return null;
+  const m = mark as { reason?: unknown; regular?: unknown };
+  if (m.reason === 'flyer_price') return { choice: 'flyer_price' };
+  if (m.reason === 'manual' && typeof m.regular === 'number' && m.regular > 0) {
+    return { choice: 'manual', price: m.regular };
+  }
+  return null;
+}
+
+function printsRegular(mapped: MappedSnapshotColumns): boolean {
+  return mapped.list_price != null && mapped.list_price > mapped.price;
+}
+
+/** Whether the outcome depends on the chain's last regular, so the caller has to load it. */
+export function flyerRegularNeedsHistory(
+  mapped: MappedSnapshotColumns,
+  choice: RegularChoice | null | undefined,
+): boolean {
+  return choice == null && !printsRegular(mapped);
+}
+
+/** Why a choice cannot apply to these prices, in the operator's words; null when it can. */
+export function regularChoiceProblem(
+  mapped: MappedSnapshotColumns,
+  choice: RegularChoice | null | undefined,
+): string | null {
+  if (choice?.choice !== 'manual') return null;
+  if (choice.price > mapped.price + 0.005) return null;
+  return `El regular cargado a mano (${choice.price}) tiene que ser mayor que el precio del folleto (${mapped.price}).`;
+}
+
+/**
+ * The regular and offer columns of a flyer snapshot, and the raw_data marks
+ * that explain them. One rule for the approval, the edit, the re-emit and the
+ * review preview:
+ *   - the operator's choice wins;
+ *   - otherwise decision 3 ({@link decideFlyerRegular}): a regular printed
+ *     above the offer stays; a single price is the offer, with the chain's
+ *     last regular of 30 days, or the regular empty when there is none.
+ *
+ * Throws on a manual regular not above the flyer price: check it first with
+ * {@link regularChoiceProblem}.
+ */
+export function resolveFlyerRegular(args: {
+  mapped: MappedSnapshotColumns;
+  history: KnownRegular | null;
+  choice?: RegularChoice | null;
+}): FlyerRegularOutcome {
+  const { mapped, history } = args;
+  const choice = args.choice ?? null;
+
+  if (choice?.choice === 'flyer_price') {
+    const printed = printsRegular(mapped);
+    const mark: RegularFromReviewMark = {
+      regular: printed ? (mapped.list_price as number) : mapped.price,
+      reason: 'flyer_price',
+    };
+    return {
+      listPrice: printed ? mapped.list_price : null,
+      offerPrice1: printed ? mapped.offer_price_1 : null,
+      marks: { regular_from_review: mark },
+      source: 'review_flyer',
+    };
+  }
+  if (choice?.choice === 'manual') {
+    const problem = regularChoiceProblem(mapped, choice);
+    if (problem) throw new Error(problem);
+    const mark: RegularFromReviewMark = { regular: choice.price, reason: 'manual' };
+    return {
+      listPrice: choice.price,
+      offerPrice1: mapped.offer_price_1 ?? mapped.price,
+      marks: { regular_from_review: mark },
+      source: 'review_manual',
+    };
+  }
+
+  const decision = decideFlyerRegular({
+    selling: mapped.price,
+    listPrice: mapped.list_price,
+    history,
+  });
+  const offer = mapped.offer_price_1 ?? mapped.price;
+  if (decision.kind === 'from_history') {
+    return {
+      listPrice: decision.listPrice,
+      offerPrice1: offer,
+      marks: { regular_from_history: decision.mark },
+      source: 'history',
+    };
+  }
+  if (decision.kind === 'missing') {
+    return { listPrice: null, offerPrice1: offer, marks: { regular_missing: true }, source: 'missing' };
+  }
+  return { listPrice: mapped.list_price, offerPrice1: mapped.offer_price_1, marks: {}, source: 'flyer' };
+}
+
+/**
+ * Precio_Regular and Precio_c_Oferta_1 as `client_base` shows a snapshot
+ * (migration 043): an empty regular when the row is flagged
+ * `regular_missing`, and the lower of the selling price and the offer when
+ * the regular is above the selling price.
+ */
+export function clientPriceColumns(row: {
+  price: number;
+  list_price: number | null;
+  offer_price_1: number | null;
+  regular_missing: boolean;
+}): { regular: number | null; offer: number | null } {
+  const discounted = row.list_price != null && row.list_price > row.price;
+  return {
+    regular: row.regular_missing ? null : (row.list_price ?? row.price),
+    offer:
+      row.regular_missing || discounted
+        ? Math.min(row.price, row.offer_price_1 ?? row.price)
+        : row.offer_price_1,
+  };
+}
+
+/** What the client gets for a review item, and where its regular comes from. */
+export interface ClientPricesPreview {
+  /** `approval`: what approving now would write. `snapshot`: the approved row. */
+  basis: 'approval' | 'snapshot';
+  regular: number | null;
+  regular_source: FlyerRegularSource;
+  offer: number | null;
+  /**
+   * The chain's last regular of the past 30 days, when known: the one used
+   * when `regular_source` is `history`, otherwise context for the operator.
+   */
+  last_regular: { price: number; scraped_at: string; snapshot_id: number } | null;
+}
+
+function lastRegularOf(history: KnownRegular | null): ClientPricesPreview['last_regular'] {
+  return history
+    ? { price: history.regular, scraped_at: history.scrapedAt, snapshot_id: history.snapshotId }
+    : null;
+}
+
+/**
+ * What approving an item would send the client, with the same functions the
+ * approval runs. Null when there is no price to write, or when the stored
+ * choice does not fit the prices (the approval would refuse it).
+ */
+export function previewApproval(args: {
+  prices: SnapshotPrices;
+  history: KnownRegular | null;
+  choice?: RegularChoice | null;
+}): ClientPricesPreview | null {
+  if (args.prices.price == null && args.prices.promoPrice == null) return null;
+  const mapped = mapSnapshotPrices(args.prices);
+  if (regularChoiceProblem(mapped, args.choice)) return null;
+  const outcome = resolveFlyerRegular({ mapped, history: args.history, choice: args.choice });
+  return {
+    basis: 'approval',
+    ...clientPriceColumns({
+      price: mapped.price,
+      list_price: outcome.listPrice,
+      offer_price_1: outcome.offerPrice1,
+      regular_missing: outcome.marks.regular_missing === true,
+    }),
+    regular_source: outcome.source,
+    last_regular: lastRegularOf(args.history),
+  };
+}
+
+/** What the client gets from an approved item's snapshot, read back from its marks. */
+export function previewFromSnapshot(row: {
+  price: number | string;
+  list_price: number | string | null;
+  offer_price_1: number | string | null;
+  raw_data: Record<string, unknown> | null;
+}): ClientPricesPreview {
+  const num = (v: number | string | null): number | null => (v == null ? null : Number(v));
+  const raw = row.raw_data ?? {};
+  const fromHistory = raw.regular_from_history as
+    | { regular?: number; scraped_at?: string; snapshot_id?: number }
+    | null
+    | undefined;
+  const review = choiceFromReviewMark(raw.regular_from_review);
+  let source: FlyerRegularSource = 'flyer';
+  if (review) source = review.choice === 'manual' ? 'review_manual' : 'review_flyer';
+  else if (fromHistory != null) source = 'history';
+  else if (raw.regular_missing === true) source = 'missing';
+  return {
+    basis: 'snapshot',
+    ...clientPriceColumns({
+      price: Number(row.price),
+      list_price: num(row.list_price),
+      offer_price_1: num(row.offer_price_1),
+      regular_missing: raw.regular_missing === true,
+    }),
+    regular_source: source,
+    last_regular:
+      fromHistory?.regular != null && fromHistory.scraped_at && fromHistory.snapshot_id != null
+        ? { price: fromHistory.regular, scraped_at: fromHistory.scraped_at, snapshot_id: fromHistory.snapshot_id }
+        : null,
   };
 }
 

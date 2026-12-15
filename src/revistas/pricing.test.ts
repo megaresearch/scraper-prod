@@ -14,6 +14,14 @@ import {
   isRevistaSnapshotSource,
   buenosAiresDate,
   lastBaDays,
+  resolveFlyerRegular,
+  regularChoiceProblem,
+  flyerRegularNeedsHistory,
+  clientPriceColumns,
+  previewApproval,
+  previewFromSnapshot,
+  parseRegularChoice,
+  choiceFromReviewMark,
 } from './pricing.js';
 
 describe('mapSnapshotPrices', () => {
@@ -301,5 +309,175 @@ describe('lastBaDays', () => {
   it('clamps n to at least 1', () => {
     const days = lastBaDays(0, new Date('2026-07-21T18:00:00.000Z'));
     expect([...days]).toEqual(['2026-07-21']);
+  });
+});
+
+describe('resolveFlyerRegular (decision 3 and the operator choice)', () => {
+  const single = mapSnapshotPrices({ price: 1389, promoPrice: null, promoText: '3 unidades' });
+  const printed = mapSnapshotPrices({ price: 1915, promoPrice: 1389, promoText: 'OFERTA' });
+  const daysAgo = { regular: 1915, snapshotId: 9, scrapedAt: '2026-11-15T13:00:00.000Z' };
+
+  it('a single price is the offer, with the chain regular of days before', () => {
+    expect(resolveFlyerRegular({ mapped: single, history: daysAgo })).toEqual({
+      listPrice: 1915,
+      offerPrice1: 1389,
+      marks: {
+        regular_from_history: {
+          regular: 1915,
+          snapshot_id: 9,
+          scraped_at: '2026-11-15T13:00:00.000Z',
+          reason: 'flyer_single_price',
+        },
+      },
+      source: 'history',
+    });
+  });
+
+  it('with no regular in 30 days the regular is empty and the price is the offer', () => {
+    expect(resolveFlyerRegular({ mapped: single, history: null })).toEqual({
+      listPrice: null,
+      offerPrice1: 1389,
+      marks: { regular_missing: true },
+      source: 'missing',
+    });
+  });
+
+  it('a regular printed next to the offer stays, whatever the history', () => {
+    expect(resolveFlyerRegular({ mapped: printed, history: null })).toEqual({
+      listPrice: 1915,
+      offerPrice1: 1389,
+      marks: {},
+      source: 'flyer',
+    });
+  });
+
+  it('"the flyer price is the regular": regular, no offer, only the review mark', () => {
+    expect(resolveFlyerRegular({ mapped: single, history: daysAgo, choice: { choice: 'flyer_price' } })).toEqual({
+      listPrice: null,
+      offerPrice1: null,
+      marks: { regular_from_review: { regular: 1389, reason: 'flyer_price' } },
+      source: 'review_flyer',
+    });
+  });
+
+  it('"the flyer price is the regular" on a price read as a promo drops the offer too', () => {
+    const asPromo = mapSnapshotPrices({ price: null, promoPrice: 1389, promoText: null });
+    expect(resolveFlyerRegular({ mapped: asPromo, history: null, choice: { choice: 'flyer_price' } })).toMatchObject({
+      listPrice: null,
+      offerPrice1: null,
+    });
+  });
+
+  it('a regular typed by hand is the regular, and the flyer price the offer', () => {
+    expect(resolveFlyerRegular({ mapped: single, history: daysAgo, choice: { choice: 'manual', price: 1999 } })).toEqual({
+      listPrice: 1999,
+      offerPrice1: 1389,
+      marks: { regular_from_review: { regular: 1999, reason: 'manual' } },
+      source: 'review_manual',
+    });
+  });
+
+  it('refuses a typed regular not above the flyer price', () => {
+    const choice = { choice: 'manual' as const, price: 1389 };
+    expect(regularChoiceProblem(single, choice)).toMatch(/mayor/);
+    expect(() => resolveFlyerRegular({ mapped: single, history: null, choice })).toThrow();
+    expect(regularChoiceProblem(single, { choice: 'manual', price: 1390 })).toBeNull();
+    expect(regularChoiceProblem(single, { choice: 'flyer_price' })).toBeNull();
+  });
+
+  it('only loads the history when decision 3 needs it', () => {
+    expect(flyerRegularNeedsHistory(single, null)).toBe(true);
+    expect(flyerRegularNeedsHistory(printed, null)).toBe(false);
+    expect(flyerRegularNeedsHistory(single, { choice: 'flyer_price' })).toBe(false);
+  });
+});
+
+describe('clientPriceColumns (client_base, migration 043)', () => {
+  it('empty regular and the price as the offer when flagged regular_missing', () => {
+    expect(clientPriceColumns({ price: 1389, list_price: null, offer_price_1: 1389, regular_missing: true })).toEqual({
+      regular: null,
+      offer: 1389,
+    });
+  });
+
+  it('the regular above the price, and the lower offer', () => {
+    expect(clientPriceColumns({ price: 1389, list_price: 1915, offer_price_1: 1389, regular_missing: false })).toEqual({
+      regular: 1915,
+      offer: 1389,
+    });
+  });
+
+  it('a plain price is the regular, with no offer', () => {
+    expect(clientPriceColumns({ price: 1389, list_price: null, offer_price_1: null, regular_missing: false })).toEqual({
+      regular: 1389,
+      offer: null,
+    });
+  });
+});
+
+describe('previewApproval / previewFromSnapshot', () => {
+  const prices = { price: 1389, promoPrice: null, promoText: null };
+  const daysAgo = { regular: 1915, snapshotId: 9, scrapedAt: '2026-11-15T13:00:00.000Z' };
+
+  it('what approving would send: the chain regular and the offer', () => {
+    expect(previewApproval({ prices, history: daysAgo })).toEqual({
+      basis: 'approval',
+      regular: 1915,
+      regular_source: 'history',
+      offer: 1389,
+      last_regular: { price: 1915, scraped_at: '2026-11-15T13:00:00.000Z', snapshot_id: 9 },
+    });
+  });
+
+  it('keeps the last regular as context when the operator chose', () => {
+    expect(previewApproval({ prices, history: daysAgo, choice: { choice: 'flyer_price' } })).toMatchObject({
+      regular: 1389,
+      regular_source: 'review_flyer',
+      offer: null,
+      last_regular: { price: 1915 },
+    });
+  });
+
+  it('nothing for an item with no price, or with a choice the approval would refuse', () => {
+    expect(previewApproval({ prices: { price: null, promoPrice: null, promoText: null }, history: null })).toBeNull();
+    expect(previewApproval({ prices, history: null, choice: { choice: 'manual', price: 100 } })).toBeNull();
+  });
+
+  it('reads an approved row back from its marks', () => {
+    expect(
+      previewFromSnapshot({
+        price: '1389.00',
+        list_price: null,
+        offer_price_1: '1389.00',
+        raw_data: { source: 'revista', regular_missing: true },
+      }),
+    ).toEqual({ basis: 'snapshot', regular: null, regular_source: 'missing', offer: 1389, last_regular: null });
+    expect(
+      previewFromSnapshot({
+        price: 1389,
+        list_price: 1999,
+        offer_price_1: 1389,
+        raw_data: { source: 'revista', regular_from_review: { regular: 1999, reason: 'manual' } },
+      }),
+    ).toMatchObject({ regular: 1999, regular_source: 'review_manual', offer: 1389 });
+    expect(
+      previewFromSnapshot({ price: 1389, list_price: 1915, offer_price_1: 1389, raw_data: { source: 'revista' } }),
+    ).toMatchObject({ regular: 1915, regular_source: 'flyer', offer: 1389 });
+  });
+});
+
+describe('parseRegularChoice / choiceFromReviewMark', () => {
+  it('accepts only well-formed choices', () => {
+    expect(parseRegularChoice({ choice: 'flyer_price' })).toEqual({ choice: 'flyer_price' });
+    expect(parseRegularChoice({ choice: 'manual', price: 1999 })).toEqual({ choice: 'manual', price: 1999 });
+    expect(parseRegularChoice({ choice: 'manual' })).toBeNull();
+    expect(parseRegularChoice(null)).toBeNull();
+    expect(parseRegularChoice('flyer_price')).toBeNull();
+  });
+
+  it('rebuilds the choice from the snapshot mark', () => {
+    expect(choiceFromReviewMark({ regular: 1389, reason: 'flyer_price' })).toEqual({ choice: 'flyer_price' });
+    expect(choiceFromReviewMark({ regular: 1999, reason: 'manual' })).toEqual({ choice: 'manual', price: 1999 });
+    expect(choiceFromReviewMark(undefined)).toBeNull();
   });
 });

@@ -10,7 +10,9 @@
  *     of more than the policy's % and nothing else on the page.
  *
  * Each product is walked in date order, so a regular inferred for one row is
- * never proof for a later one. Rows already flagged are left as they are.
+ * never proof for a later one. Rows already flagged are left as they are, and
+ * so are flyer rows whose regular the operator decided in the review
+ * (raw_data.regular_from_review), which count as proof like the writers do.
  * History before --from counts as proof but is not changed.
  *
  * Drops without a struck price are only applied with --drops. Looking back,
@@ -64,10 +66,11 @@ interface Row {
   source: string | null;
   rfh: unknown;
   rm: unknown;
+  rfr: unknown;
 }
 
 const COLS =
-  'id, scraped_at, status, price, list_price, offer_price_1, promotion_1, promotions, supermarket_product_id, source:raw_data->>source, rfh:raw_data->regular_from_history, rm:raw_data->regular_missing';
+  'id, scraped_at, status, price, list_price, offer_price_1, promotion_1, promotions, supermarket_product_id, source:raw_data->>source, rfh:raw_data->regular_from_history, rm:raw_data->regular_missing, rfr:raw_data->regular_from_review';
 
 const num = (v: number | string | null): number | null => {
   if (v == null) return null;
@@ -80,6 +83,7 @@ function asCandidate(row: Row): RegularCandidate {
   if (row.source) raw.source = row.source;
   if (row.rfh != null) raw.regular_from_history = row.rfh;
   if (row.rm === true) raw.regular_missing = true;
+  if (row.rfr != null) raw.regular_from_review = row.rfr;
   return {
     id: row.id,
     scraped_at: row.scraped_at,
@@ -144,7 +148,7 @@ async function loadChain(chain: string): Promise<{ rows: Row[]; productBySp: Map
 }
 
 function decide(chain: string, row: Row, history: ReturnType<typeof pickLastRegular>): Change['decision'] | null {
-  if (row.status !== 'ok' || row.rfh != null || row.rm === true) return null;
+  if (row.status !== 'ok' || row.rfh != null || row.rm === true || row.rfr != null) return null;
   const price = num(row.price);
   if (price === null || price <= 0) return null;
   const listPrice = num(row.list_price);
@@ -258,7 +262,7 @@ async function main(): Promise<void> {
         db.from('price_snapshots').select('raw_data').eq('id', c.row.id).single(),
       );
       const raw = ((current as { raw_data: Record<string, unknown> | null }).raw_data ?? {}) as Record<string, unknown>;
-      if (raw.regular_from_history != null || raw.regular_missing === true) return;
+      if (raw.regular_from_history != null || raw.regular_missing === true || raw.regular_from_review != null) return;
       const marks =
         c.decision.kind === 'from_history' ? { regular_from_history: c.decision.mark } : { regular_missing: true };
       await withRetry(`update ${c.row.id}`, () =>

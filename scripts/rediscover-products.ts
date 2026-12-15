@@ -65,6 +65,7 @@ import { db, fetchInChunks } from '../src/shared/db.js';
 import { getAdapter } from '../src/adapters/registry.js';
 import { searchProductCandidates } from '../src/adapters/la-anonima.js';
 import { lookupTaxonomy } from '../src/shared/taxonomy.js';
+import { normalizeProductLabels } from '../src/shared/productLabels.js';
 import { logger } from '../src/shared/logger.js';
 import type { ProductInfo, ScrapeContext, SupermarketConfig } from '../src/adapters/types.js';
 
@@ -429,13 +430,13 @@ async function backfillMaster(productId: string, info: ProductInfo): Promise<str
   }
   if (changed.length === 0) return [];
 
-  const { error } = await db.from('products').update(update).eq('id', productId);
+  const { error } = await db.from('products').update(normalizeProductLabels(update)).eq('id', productId);
   if (error) {
     // Most likely an EAN unique-constraint collision (another product already
     // owns this EAN). Retry without the EAN so at least the name lands.
     if (update.ean) {
       delete update.ean;
-      const retry = await db.from('products').update(update).eq('id', productId);
+      const retry = await db.from('products').update(normalizeProductLabels(update)).eq('id', productId);
       if (retry.error) throw new Error(retry.error.message);
       return changed.filter((c) => c !== 'ean' && c !== 'taxonomy');
     }

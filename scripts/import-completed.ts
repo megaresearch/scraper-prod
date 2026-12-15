@@ -19,6 +19,7 @@
 import ExcelJSmod from 'exceljs';
 import type { Row as ExcelRow } from 'exceljs';
 import { db } from '../src/shared/db.js';
+import { normalizeProductLabels } from '../src/shared/productLabels.js';
 
 const ExcelJS = (ExcelJSmod as unknown as { default?: typeof import('exceljs') }).default ?? ExcelJSmod;
 
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
   for (const r of keep) {
     const description_forms = r.descripcionForms || r.descripcionSitio || r.ean;
     const { error } = await db.from('catalog_extra_eans').upsert(
-      {
+      normalizeProductLabels({
         ean: r.ean,
         description_forms,
         category: r.categoria || null,
@@ -124,7 +125,7 @@ async function main(): Promise<void> {
         format: r.formato || null,
         variety: r.variedad || null,
         created_by: 'import-completed',
-      },
+      }),
       { onConflict: 'ean' },
     );
     if (error) {

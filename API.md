@@ -1019,7 +1019,7 @@ Runtime-editable supplement to the built-in EAN catalog. Full shapes:
 **`docs/PRODUCT_MANAGEMENT_API.md`**.
 
 - `GET /v1/catalog/eans?source=all|extra|builtin&search=&category=` — list the catalog. `source=extra` (default) keeps the original raw-rows contract; `builtin`/`all` return the normalized union view (each entry tagged `builtin` + `created_at`, plus `{ total, builtin, extra }` counts in `meta`). Powers the EAN picker / Catálogo browse.
-- `POST /v1/catalog/eans` — add a new official EAN (`{ ean, descriptionForms, ... , auto_discover? }`). With `auto_discover: true`, returns a `discovery` job handle.
+- `POST /v1/catalog/eans` — add a new official EAN (`{ ean, descriptionForms, ... , auto_discover? }`). With `auto_discover: true`, returns a `discovery` job handle. `brand` and `category` are stored spelled as the base listing does (see "Brand and category spelling" in `docs/PRODUCT_MANAGEMENT.md`), and the response returns them that way.
 - `DELETE /v1/catalog/eans/:ean` — remove a runtime-added EAN (built-in EANs are immutable).
 
 ---

@@ -22,12 +22,14 @@ import type { ProductInfo, ScrapeContext } from '../adapters/types.js';
 import { ScrapeError } from '../shared/errors.js';
 import { lookupCatalog } from '../shared/catalog.js';
 import { MARCA_TO_FABRICANTE } from '../shared/taxonomy.js';
+import { normalizeProductLabels } from '../shared/productLabels.js';
 import { processJob, type ProcessJobResult } from '../worker/processJob.js';
 
 /** Derive the parent manufacturer from a brand name (client's brand→maker map). */
 function deriveFabricante(brand: string | null | undefined): string | undefined {
   if (!brand) return undefined;
-  return MARCA_TO_FABRICANTE[brand.trim().toUpperCase()];
+  const spelled = normalizeProductLabels({ brand }).brand;
+  return spelled ? MARCA_TO_FABRICANTE[spelled] : undefined;
 }
 
 export interface SupermarketConfig {
@@ -270,7 +272,7 @@ export async function ensureSupermarketProduct(
       productId = data.id as string;
       // Backfill taxonomy on existing product if available
       if (taxonomy) {
-        await db.from('products').update({
+        await db.from('products').update(normalizeProductLabels({
           category: taxonomy.category,
           subcategory: taxonomy.subcategory,
           manufacturer: taxonomy.manufacturer,
@@ -278,15 +280,16 @@ export async function ensureSupermarketProduct(
           format: taxonomy.format || null,
           variety: taxonomy.variety || null,
           description_forms: taxonomy.descriptionForms || null,
-        }).eq('id', productId);
+        })).eq('id', productId);
       }
     }
   }
 
   if (!productId) {
+    // Brand and category spelled as the listing does (src/shared/productLabels.ts).
     const insert = await db
       .from('products')
-      .insert({
+      .insert(normalizeProductLabels({
         name: info.name ?? 'Unknown product',
         category: taxonomy?.category ?? info.category ?? null,
         subcategory: taxonomy?.subcategory ?? null,
@@ -303,7 +306,7 @@ export async function ensureSupermarketProduct(
           ...(info.imageUrl ? { imageUrl: info.imageUrl } : {}),
           ...(info.metadata ?? {}),
         },
-      })
+      }))
       .select('id')
       .single();
     if (insert.error) throw insert.error;

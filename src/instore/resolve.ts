@@ -28,6 +28,7 @@ import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
 import { getCatalogEans, lookupCatalog } from '../shared/catalog.js';
 import { MARCA_TO_FABRICANTE, type TaxonomyEntry } from '../shared/taxonomy.js';
+import { normalizeProductLabels } from '../shared/productLabels.js';
 
 /** Where a matched product came from. */
 export type MatchSource = 'products' | 'catalog';
@@ -212,7 +213,7 @@ export async function ensureMasterProductForEan(
   // taxonomy columns immediately (same fields the ingest path fills).
   const insert = await db
     .from('products')
-    .insert({
+    .insert(normalizeProductLabels({
       name: catalog.descriptionForms || 'Producto de catálogo',
       category: catalog.category || null,
       subcategory: catalog.subcategory || null,
@@ -226,7 +227,7 @@ export async function ensureMasterProductForEan(
       description_forms: catalog.descriptionForms || null,
       ean,
       metadata: { source: 'instore' },
-    })
+    }))
     .select('id')
     .single();
   if (insert.error) throw insert.error;

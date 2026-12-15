@@ -127,6 +127,26 @@ New route file `src/api/routes/catalog.ts`:
 - **`DELETE /v1/catalog/eans/:ean`** — removes an extra EAN (hardcoded ones are
   immutable → 400). Does **not** delete already-ingested mappings/snapshots.
 
+### Brand and category spelling
+
+Every path that creates or updates a product, or adds a catalog EAN, writes
+`brand` and `category` through `normalizeProductLabels`
+(`src/shared/productLabels.ts`): URL ingest (API, bulk import, CLI), discovery
+and the sweep, EAN binding, the in-store app, flyer approval,
+`POST /v1/catalog/eans`, and the `seed-taxonomy`, `rediscover`, `heal-ml` and
+`import-completed` scripts.
+
+- A value that matches one of the base listing (`src/shared/taxonomy.ts`)
+  ignoring case, accents and extra spaces is written as the listing writes it:
+  "Ayudin", "ayudín" and "AYUDIN" become "AYUDÍN".
+- Any other value is upper-cased, trimmed and single-spaced, keeping its
+  accents, like the listing's own values.
+- When the listing spells one label two ways, the most frequent spelling wins:
+  "DIA" (two EANs) over "DÍA" (one).
+
+Rows already in the database keep their spelling until something rewrites
+them. `seed-taxonomy --apply` does, for the catalog EANs it re-stamps.
+
 ### 2b. Discovery as an async job
 
 **Reusable core — `src/discovery/index.ts`** (extracted from the CLI script):

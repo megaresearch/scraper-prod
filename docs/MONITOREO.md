@@ -58,11 +58,21 @@ cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
 | Promoción sin precio (`promo_without_price`) | Una promoción del producto (no de tarjeta) con porcentaje en Promoción_1 y Precio_c/Oferta 1 vacío | Resumen |
 | Ofertas en La Reina o La Genovesa (`unparsed_offer`) | Una fila con `raw_data.unparsed_offer`: la web muestra una oferta que el adaptador todavía no lee | Al momento |
 | **Precios** | | |
+| Salto del regular (`regular_jump`) | El regular cambia más de un 20 % contra el último día con regular, en la misma zona | Resumen |
+| Regular que baja sin oferta (`regular_drop_without_offer`) | El regular baja más de un 10 % sin tachado, oferta ni promoción del producto. Es lo que marca el Poett aerosol de Maxi Carrefour como se publicó | Resumen |
 | Regular de días atrás o vacío (`regular_from_history`) | La fuente mostró solo la oferta y la fila lleva el último regular conocido (`raw_data.regular_from_history`) o va sin regular (`raw_data.regular_missing`). Reglas en `src/shared/regularPolicy.ts` | Resumen |
+| Oferta y regular invertidos (`offer_not_below_regular`) | Precio_c/Oferta 1 o 2 igual al regular o mayor | Resumen |
+| Lejos de las otras cadenas (`far_from_peers`) | El regular (o el más bajo, sin regular) a un 50 % o más de la mediana de las otras cadenas del mismo canal, con al menos dos | Resumen |
 
-Las otras cuatro reglas de precios del plan (salto del regular, regular que baja sin oferta, oferta y
-regular invertidos, lejos de las otras cadenas) son las mismas que marcan la historia de precios y
-viven en `src/shared/priceRules.ts`. Se enchufan como se explica abajo.
+Salto, baja sin oferta, invertidos y lejos de las otras cadenas son las mismas reglas que marcan la
+historia de precios (`src/shared/priceRules.ts`), enchufadas con `seriesRule` como se explica abajo.
+Sus umbrales están en `thresholds.prices`. La serie se arma con las filas de la zona del día
+evaluado: una visita a tienda en otra zona es otro precio, no un salto. Los días anteriores no traen
+las marcas de `raw_data`, así que solo el día evaluado sabe si su regular salió de la historia.
+
+Corrido hacia atrás sobre el dump del 15/12 (del 15/11 al 14/12), las cinco reglas de precios
+marcan 42 productos en un día típico, con picos de 95 a 181. Super Mami pesa un tercio de los saltos
+y de las bajas: algunos días pierde el precio tachado y la oferta sale como regular.
 
 ## Los umbrales
 
@@ -79,6 +89,8 @@ ajustan mirando el backfill de los últimos 30 días. Los principales:
 | `promosDisappeared` | los del recuadro de Publicación | Ventana de 7 días, caída del 50 % |
 | `nameMismatch.sizeTolerancePct` | 3 % | Tamaños que cuentan como iguales |
 | `nameMismatch.minPeerAgreement` | 50 % | La cadena se marca solo si al menos la mitad de las otras cadenas que venden el EAN coinciden con el listado |
+| `prices.jumpPct` / `dropPct` | 20 % / 10 % | Salto del regular (decisión 6) y baja sin oferta (el 10 % de la decisión 3) |
+| `prices.peerDeviationPct` / `minPeers` | 50 % / 2 | Lejos de las otras cadenas del canal |
 
 Cada hallazgo guarda `rules_version`: la versión de la lógica (`RULES_LOGIC_VERSION`) más un hash de
 las reglas y los umbrales. Cambiar un umbral cambia la versión de lo que se marque desde ahí.

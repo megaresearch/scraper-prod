@@ -13,6 +13,7 @@
  */
 
 import { DEFAULT_PROMO_HEALTH_OPTIONS, type PromoHealthOptions } from '../shared/promoHealth.js';
+import { DEFAULT_PRICE_RULE_OPTIONS, type PriceRuleOptions } from '../shared/priceRules.js';
 
 export interface MonitorThresholds {
   /** Previous days of the client view the loader brings (series and Faltante). (chosen) */
@@ -63,6 +64,13 @@ export interface MonitorThresholds {
      */
     minPeerAgreement: number;
   };
+  /**
+   * The price rules shared with the price history screen
+   * (src/shared/priceRules.ts): the regular's jump (decision 6, 20 %), the
+   * drop without an offer (10 %, chosen), and how far from the other chains
+   * of the channel a price is far (50 % with at least 2 chains, chosen).
+   */
+  prices: PriceRuleOptions;
 }
 
 export const MONITOR_THRESHOLDS: MonitorThresholds = {
@@ -85,4 +93,5 @@ export const MONITOR_THRESHOLDS: MonitorThresholds = {
     sizeTolerancePct: 3,
     minPeerAgreement: 0.5,
   },
+  prices: { ...DEFAULT_PRICE_RULE_OPTIONS },
 };

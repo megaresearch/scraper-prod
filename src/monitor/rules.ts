@@ -32,6 +32,18 @@ import {
   sizeMatches,
   type Size,
 } from './match.js';
+import {
+  channelFamily,
+  checkFarFromPeers,
+  describePriceFlag,
+  evaluateSeries,
+  parseInferredRegular,
+  peerPrice,
+  priceSourceOf,
+  type PriceFlag,
+  type PricePoint,
+  type PriceRuleId,
+} from '../shared/priceRules.js';
 import { MONITOR_THRESHOLDS, type MonitorThresholds } from './thresholds.js';
 import type {
   ChainInfo,
@@ -44,7 +56,7 @@ import type {
 } from './types.js';
 
 /** Bump when a rule's logic changes without a threshold change. */
-export const RULES_LOGIC_VERSION = 1;
+export const RULES_LOGIC_VERSION = 2;
 
 export type RuleGroup = 'captura' | 'listado' | 'repetidas' | 'promociones' | 'precios';
 
@@ -352,7 +364,7 @@ const bankPromosZero: MonitorRule = {
     title: 'Promociones bancarias en cero',
     group: 'captura',
     description:
-      'Un proveedor de promociones bancarias que devolvió cero promociones sin error y dejó inactivas todas las suyas (H-43).',
+      'Un proveedor de promociones bancarias que devolvió cero promociones sin error y dejó inactivas todas las suyas.',
     request: null,
     notify: 'immediate',
     severity: 'warning',
@@ -534,7 +546,7 @@ const offCatalog: MonitorRule = {
     title: 'Fuera del listado',
     group: 'listado',
     description:
-      'Un producto con precio que no está en el listado: no llega al cliente (3.1), pero queda a la vista del equipo (decisión 5).',
+      'Un producto con precio que no está en el listado: no llega al cliente, pero queda a la vista del equipo.',
     request: '#8',
     notify: 'summary',
     severity: 'info',
@@ -843,7 +855,7 @@ const duplicateMappings: MonitorRule = {
     title: 'Dos mapeos',
     group: 'repetidas',
     description:
-      'Dos mapeos web activos del mismo producto en una cadena, mientras no esté la restricción de 2.3.',
+      'Dos mapeos web activos del mismo producto en una cadena. La base deja de admitirlos con la migración 042.',
     request: '#3',
     notify: 'summary',
     severity: 'info',
@@ -986,7 +998,7 @@ const unparsedOffer: MonitorRule = {
     title: 'Ofertas en La Reina o La Genovesa',
     group: 'promociones',
     description:
-      'Alguna de las dos empieza a publicar ofertas (2.5): la web muestra una oferta que el adaptador todavía no lee.',
+      'Alguna de las dos empieza a publicar ofertas: la web muestra una oferta que el adaptador todavía no lee.',
     request: '#5',
     notify: 'immediate',
     severity: 'warning',
@@ -1016,7 +1028,7 @@ const unparsedOffer: MonitorRule = {
 };
 
 // =============================================================================
-// Rules: Precios (the four from src/shared/priceRules.ts plug in with seriesRule)
+// Rules: Precios, decision 3 (from the raw_data marks of the evaluated day)
 // =============================================================================
 
 const REGULAR_REASON_TEXT: Record<string, string> = {
@@ -1031,7 +1043,7 @@ const regularFromHistory: MonitorRule = {
     title: 'Regular de días atrás o vacío',
     group: 'precios',
     description:
-      'La fuente mostró solo la oferta, y la fila lleva el último regular conocido o va sin regular (decisión 3).',
+      'La fuente mostró solo la oferta, y la fila lleva el último regular de los 30 días anteriores o va sin regular.',
     request: '#2',
     notify: 'summary',
     severity: 'info',
@@ -1132,6 +1144,149 @@ export function seriesRule(
 // =============================================================================
 
 /** Every rule, in the order of the plan's table (3.3). */
+// =============================================================================
+// Rules: Precios shared with the price history (src/shared/priceRules.ts)
+// =============================================================================
+
+/** A client row as the price rules read it. History rows carry no raw_data marks. */
+export function pricePointOf(row: ClientRow): PricePoint {
+  return {
+    date: row.day,
+    available: row.status === 'ok',
+    regular: row.regular,
+    offer: row.offer1,
+    offer2: row.offer2,
+    lowest: row.lowest,
+    source: priceSourceOf(row.raw?.source ?? null),
+    promotions: [row.promo1, row.promo2],
+    regularFromHistory: parseInferredRegular(row.raw?.regularFromHistory ?? null),
+    regularMissing: row.raw?.regularMissing ?? false,
+  };
+}
+
+/**
+ * The series in the zone of the evaluated day's row, one point per day. An
+ * in-store visit in another zone is another price, not a jump (the price
+ * history splits its series by zone for the same reason).
+ */
+function sameZonePoints(series: DailyPoint[]): PricePoint[] {
+  const zone = series[series.length - 1]!.row.zone ?? null;
+  const points: PricePoint[] = [];
+  for (const point of series) {
+    let pick: ClientRow | null = null;
+    for (const row of point.rows) {
+      if ((row.zone ?? null) !== zone) continue;
+      if (!pick || row.id > pick.id) pick = row;
+    }
+    if (pick) points.push(pricePointOf(pick));
+  }
+  return points;
+}
+
+function priceVerdict(flag: PriceFlag): SeriesVerdict {
+  return {
+    reason: describePriceFlag(flag),
+    values: {
+      value: flag.value,
+      reference: flag.reference,
+      change_pct: flag.changePct,
+      reference_date: flag.referenceDate,
+      ...(flag.detail ?? {}),
+    },
+  };
+}
+
+/** A single-series price rule, judged on the evaluated day only. */
+function priceSeriesRule(meta: RuleMeta, ruleId: PriceRuleId): MonitorRule {
+  return seriesRule(meta, (series, ctx) => {
+    const flag = evaluateSeries(sameZonePoints(series), ctx.thresholds.prices).find(
+      (f) => f.rule === ruleId && f.date === ctx.day,
+    );
+    return flag ? priceVerdict(flag) : null;
+  });
+}
+
+const regularJump = priceSeriesRule(
+  {
+    id: 'regular_jump',
+    title: 'Salto del regular',
+    group: 'precios',
+    description: 'El regular cambia más de un 20 % contra el último día con regular, para arriba o para abajo.',
+    request: '#7',
+    notify: 'summary',
+    severity: 'info',
+    alertType: 'data_quality',
+    phases: ALL_PHASES,
+  },
+  'regular_jump',
+);
+
+const regularDropWithoutOffer = priceSeriesRule(
+  {
+    id: 'regular_drop_without_offer',
+    title: 'Regular que baja sin oferta',
+    group: 'precios',
+    description:
+      'El regular baja más de un 10 % sin precio tachado, oferta ni promoción del producto: puede ser una oferta que la fuente no muestra como tal.',
+    request: '#2',
+    notify: 'summary',
+    severity: 'info',
+    alertType: 'data_quality',
+    phases: ALL_PHASES,
+  },
+  'regular_drop_without_offer',
+);
+
+const offerNotBelowRegular = priceSeriesRule(
+  {
+    id: 'offer_not_below_regular',
+    title: 'Oferta y regular invertidos',
+    group: 'precios',
+    description: 'Precio_c/Oferta 1 o 2 es igual al regular o mayor.',
+    request: '#2',
+    notify: 'summary',
+    severity: 'info',
+    alertType: 'data_quality',
+    phases: ALL_PHASES,
+  },
+  'offer_not_below_regular',
+);
+
+const farFromPeers = seriesRule(
+  {
+    id: 'far_from_peers',
+    title: 'Lejos de las otras cadenas',
+    group: 'precios',
+    description:
+      'El regular (o el precio más bajo, si no hay regular) está a un 50 % o más de la mediana de las otras cadenas del mismo canal, con al menos dos para comparar.',
+    request: '#7',
+    notify: 'summary',
+    severity: 'info',
+    alertType: 'data_quality',
+    phases: ALL_PHASES,
+  },
+  (series, ctx) => {
+    const price = peerPrice(pricePointOf(series[series.length - 1]!.row));
+    if (price === null) return null;
+    const family = channelFamily(ctx.canal);
+    // One vote per chain: its latest row of the day.
+    const byChain = new Map<string, ClientRow>();
+    for (const row of ctx.peers) {
+      if (channelFamily(row.canal) !== family) continue;
+      const current = byChain.get(row.supermarketId);
+      if (!current || row.id > current.id) byChain.set(row.supermarketId, row);
+    }
+    const peers: number[] = [];
+    for (const row of byChain.values()) {
+      const p = peerPrice(pricePointOf(row));
+      if (p !== null) peers.push(p);
+    }
+    const { peerDeviationPct, minPeers } = ctx.thresholds.prices;
+    const flag = checkFarFromPeers(ctx.day, price, peers, { peerDeviationPct, minPeers });
+    return flag ? priceVerdict(flag) : null;
+  },
+);
+
 export const MONITOR_RULES: readonly MonitorRule[] = [
   dayNotClosed,
   priceGarbage,
@@ -1146,7 +1301,11 @@ export const MONITOR_RULES: readonly MonitorRule[] = [
   cardInPromo1,
   promoWithoutPrice,
   unparsedOffer,
+  regularJump,
+  regularDropWithoutOffer,
   regularFromHistory,
+  offerNotBelowRegular,
+  farFromPeers,
 ];
 
 export function ruleMeta(id: string, rules: readonly MonitorRule[] = MONITOR_RULES): RuleMeta | undefined {

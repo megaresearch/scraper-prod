@@ -543,6 +543,101 @@ describe('Día sin cerrar o sin publicar', () => {
   });
 });
 
+describe('Reglas de precios (las de la historia de precios)', () => {
+  const facts = (over: Partial<NonNullable<ClientRow['raw']>> = {}) => ({
+    supermarketProductId: 'map',
+    runId: null,
+    source: null,
+    regularFromHistory: null,
+    regularMissing: false,
+    ...over,
+  });
+
+  it('Regular que baja sin oferta: the aerosol shown only at the offer price, as it was published', () => {
+    const data = input({
+      history: [row({ supermarketId: 'carrefour', ean: EAN_POETT, day: daysBefore(1), regular: 3229, lowest: 3229 })],
+      rows: [
+        row({ supermarketId: 'carrefour', ean: EAN_POETT, regular: 2199, lowest: 2199, promo1: 'Folleto Maxi', raw: facts() }),
+      ],
+    });
+    const { findings } = run('regular_drop_without_offer', data);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.reason).toContain('sin precio tachado, oferta ni promoción');
+    expect(findings[0]!.values).toMatchObject({ value: 2199, reference: 3229, reference_date: daysBefore(1) });
+  });
+
+  it('Regular que baja sin oferta: not once the regular is carried from history, nor with a struck price', () => {
+    const corrected = input({
+      history: [row({ supermarketId: 'carrefour', ean: EAN_POETT, day: daysBefore(1), regular: 3229, lowest: 3229 })],
+      rows: [
+        row({
+          supermarketId: 'carrefour',
+          ean: EAN_POETT,
+          regular: 3229,
+          offer1: 2199,
+          lowest: 2199,
+          raw: facts({ regularFromHistory: { regular: 3229, scraped_at: `${daysBefore(1)}T09:00:00Z`, reason: 'offer_badge' } }),
+        }),
+        row({ supermarketId: 'coto', ean: EAN_POETT, regular: 700, offer1: 600, lowest: 600, raw: facts() }),
+      ],
+    });
+    corrected.history.push(row({ supermarketId: 'coto', ean: EAN_POETT, day: daysBefore(1), regular: 1000 }));
+    expect(run('regular_drop_without_offer', corrected).findings).toEqual([]);
+    expect(run('regular_jump', corrected).findings.map((f) => f.supermarketId)).toEqual(['coto']);
+  });
+
+  it('Salto del regular: more than 20 % against the last day with a regular, in the same zone', () => {
+    const data = input({
+      history: [
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, day: daysBefore(3), regular: 1000 }),
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, day: daysBefore(2), regular: null, status: 'out_of_stock' }),
+        // An in-store visit in another zone is another price, not a jump.
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, day: daysBefore(1), regular: 2000, zone: 'CORDOBA' }),
+        row({ supermarketId: 'coto', ean: EAN_AYUDIN, day: daysBefore(1), regular: 1000 }),
+      ],
+      rows: [
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, regular: 1300, raw: facts() }),
+        row({ supermarketId: 'coto', ean: EAN_AYUDIN, regular: 1150, raw: facts() }),
+      ],
+    });
+    const { findings } = run('regular_jump', data);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ supermarketId: 'carrefour', ean: EAN_AYUDIN });
+    expect(findings[0]!.values).toMatchObject({ value: 1300, reference: 1000, reference_date: daysBefore(3), direction: 'up' });
+  });
+
+  it('Oferta y regular invertidos: an offer equal to the regular or above it', () => {
+    const data = input({
+      rows: [
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, regular: 1000, offer1: 1000, raw: facts() }),
+        row({ supermarketId: 'coto', ean: EAN_AYUDIN, regular: 1000, offer1: 900, raw: facts() }),
+      ],
+    });
+    const { findings } = run('offer_not_below_regular', data);
+    expect(findings.map((f) => f.supermarketId)).toEqual(['carrefour']);
+    expect(findings[0]!.values).toMatchObject({ column: 'Precio_c_Oferta_1' });
+  });
+
+  it('Lejos de las otras cadenas: against the median of the same channel, with at least two chains', () => {
+    const data = input({
+      rows: [
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, regular: 3000, raw: facts() }),
+        row({ supermarketId: 'coto', ean: EAN_AYUDIN, regular: 1000, raw: facts() }),
+        row({ supermarketId: 'la-reina', ean: EAN_AYUDIN, regular: 1100, raw: facts() }),
+        row({ supermarketId: 'jumbo', ean: EAN_AYUDIN, regular: 1050, raw: facts() }),
+        // A wholesaler is another channel: it does not vote.
+        row({ supermarketId: 'maxiconsumo', ean: EAN_AYUDIN, canal: 'MAY NACIONAL', regular: 3000, raw: facts() }),
+        // Only one other supermarket sells this one: nothing to compare.
+        row({ supermarketId: 'carrefour', ean: EAN_POETT, regular: 3000, raw: facts() }),
+        row({ supermarketId: 'coto', ean: EAN_POETT, regular: 1000, raw: facts() }),
+      ],
+    });
+    const { findings } = run('far_from_peers', data);
+    expect(findings.map((f) => `${f.supermarketId}|${f.ean}`)).toEqual([`carrefour|${EAN_AYUDIN}`]);
+    expect(findings[0]!.values).toMatchObject({ value: 3000, reference: 1050, peers: 3 });
+  });
+});
+
 describe('seriesRule (how the price rules plug in)', () => {
   it('hands each product its previous days in the chain, and the other chains of the day', () => {
     const seen: Array<{ days: string[]; peers: string[] }> = [];
@@ -605,7 +700,7 @@ describe('evaluateRules', () => {
     expect(evaluateRules(input(), { phase: 'run' }).version).toBe(MONITOR_RULES_VERSION);
     const tuned = { ...MONITOR_THRESHOLDS, priceGarbage: { minRows: 50, minShare: 0.5 } };
     expect(evaluateRules(input(), { phase: 'run', thresholds: tuned }).version).not.toBe(MONITOR_RULES_VERSION);
-    expect(MONITOR_RULES_VERSION).toMatch(/^1\.[0-9a-f]{8}$/);
+    expect(MONITOR_RULES_VERSION).toMatch(/^2\.[0-9a-f]{8}$/);
   });
 
   it('keys a finding by rule, chain and subject', () => {

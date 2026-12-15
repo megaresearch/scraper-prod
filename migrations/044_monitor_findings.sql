@@ -13,7 +13,9 @@
 -- itself, a bank provider…) while the condition lasts. A pass that sees it
 -- again on a later day adds a day (days_count, last_day) without notifying;
 -- a pass that evaluates the rule and no longer sees it resolves it
--- (resolved_at, resolved_day). Seen again after that, it is a new row.
+-- (resolved_at, resolved_day). Seen again within reopenWithinDays
+-- (src/monitor/thresholds.ts) it reopens, dismissal included; later, it is a
+-- new row.
 --   status: 'open', 'dismissed' ("Está bien": dismissed_reason, _by, _at;
 --   stays quiet while it lasts) or 'resolved'. A dismissed finding keeps
 --   'dismissed' when it resolves, so the dismissal counts per rule last.

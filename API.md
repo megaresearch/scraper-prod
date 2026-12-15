@@ -1609,7 +1609,7 @@ List alerts.
 | `product_not_found` | Individual product gone (HTTP 404) |
 | `price_missing` | Page loaded but price couldn't be parsed |
 | `price_anomaly` | Monitoring rule "Precios basura": many prices of a chain rewritten as out of stock by the anomaly cleanup (`monitor:price_garbage:<chain>`) |
-| `data_quality` | Any other monitoring rule: one alert per rule and chain (`monitor:<rule>:<chain|all>`), resolved when its findings resolve or are dismissed. See [Monitoring](#monitoring) |
+| `data_quality` | Any other monitoring rule: one alert per rule and chain (`monitor:<rule>:<chain>`, `all` when not about one chain), resolved when its findings resolve or are dismissed. See [Monitoring](#monitoring) |
 | `stock_change` | Stock status flipped *(reserved, not yet emitted)* |
 
 ---

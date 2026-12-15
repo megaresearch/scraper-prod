@@ -2,6 +2,8 @@
 
 Telegram avisa solo cuando una cadena está **realmente rota**. Que todos los días falte un porcentaje de productos (sin stock, deslistados, no están en esa sucursal) es normal y no avisa nunca.
 
+Los datos que salen mal aunque la cadena ande (una promoción de tarjeta en Promoción_1, un producto con el nombre de otro, un faltante) no son incidentes: los marca el monitoreo, con sus propias alertas (`monitor:<regla>:<cadena>`) y un resumen diario. Ver [MONITOREO.md](./MONITOREO.md).
+
 Cada aviso es un **incidente** guardado en `alerts` con su evidencia. Para arreglarlo alcanza con decirle a un agente:
 
 > Revisá los incidentes abiertos (`npm run incidents`) y arreglalos siguiendo docs/INCIDENTES.md.

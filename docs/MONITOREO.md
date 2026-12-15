@@ -1,0 +1,184 @@
+# Monitoreo: controles de calidad del dato
+
+Los incidentes (`docs/INCIDENTES.md`) avisan cuando una cadena se cae o la bloquean. El monitoreo
+avisa cuando los datos **salen mal**: una promoción de tarjeta en Promoción_1, un producto con el
+nombre de otro, dos mapeos del mismo EAN, un faltante que venía todos los días. Corre solo, guarda
+cada hallazgo con su motivo y avisa por Telegram y en el panel. **No frena la publicación**: marca, y
+la decisión de publicar sigue siendo de quien revisa el día.
+
+Código: `src/monitor/`. Tablas: `monitor_passes` y `monitor_findings` (migración 044).
+
+## Cuándo corre
+
+| Pasada | Cuándo | Sobre qué | Avisa |
+| --- | --- | --- | --- |
+| `run` | Al cerrar cada corrida, después de los incidentes (`src/orchestrator/finalize.ts`, paso 5) | Los precios del día en la vista previa (`client_base_preview`), antes de publicar | Telegram al momento, solo las reglas "al momento" |
+| `summary` | `MONITOR_CRON`, por defecto 10:00 de Buenos Aires, antes de la extracción de las 10:30 | Lo que el cliente recibe ese día, con los folletos y la tienda aprobados después de la corrida | El resumen del día por Telegram |
+| `backfill` | A mano, con `scripts/monitor-backfill.ts` | Días pasados, como los recibió el cliente (`client_base`) | Nada |
+
+Es de **mejor esfuerzo**: si una pasada falla, el error va al log y a Sentry, la corrida cierra como
+siempre y el resumen dice que el monitoreo no corrió. Si una regla sola tira un error, las demás
+siguen y esa queda como no evaluada (sus hallazgos no se resuelven).
+
+Variables (`src/shared/env.ts`):
+
+| Variable | Por defecto | Qué hace |
+| --- | --- | --- |
+| `MONITOR_ENABLED` | `true` | `false` apaga las dos pasadas y el resumen |
+| `MONITOR_CRON` | `0 10 * * *` | Hora de la pasada del resumen, en `TZ` |
+
+A mano, la pasada del resumen (manda el resumen): `node --env-file=.env dist/src/orchestrator/index.js --monitor-now`.
+
+El "día" de una pasada es la fecha UTC de inicio de la corrida (la corrida de las 06:00 de Buenos
+Aires es las 09:00 UTC del mismo día) o, en el resumen, el día de hoy en Buenos Aires.
+
+## Las reglas
+
+En `src/monitor/rules.ts`, sin base ni red, con un test por regla (`src/monitor/rules.test.ts`,
+con datos inventados que imitan los casos del cliente). Las que dicen **al momento** mandan Telegram
+cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
+
+| Regla (`rule_id`) | Qué marca | Aviso |
+| --- | --- | --- |
+| **Captura** | | |
+| Día sin cerrar o sin publicar (`day_not_closed`) | A la hora del resumen, la corrida del día sigue abierta, cerró sin publicar o no existe. Solo en la pasada del resumen | Al momento, critical |
+| Precios basura en una cadena (`price_garbage`) | Muchas filas de una cadena reescritas como sin stock por la limpieza de anómalos (`raw_data.priceSuspect`, `src/shared/priceAnomaly.ts`): la web cambió algo. Crea la alerta `price_anomaly` | Al momento |
+| Promociones bancarias en cero (`bank_promos_zero`) | Un proveedor de `promo_providers` con promociones guardadas y ninguna activa. Solo en las pasadas del día, no hacia atrás | Al momento |
+| **Faltantes y listado** | | |
+| Faltante (`missing`) | Un EAN del listado que tuvo precio en todos los días de la cadena de la última semana y hoy no, con el motivo: sin mapeo, falla (con el tipo de error del job), sin stock, no encontrado o sin precio. Si a una cadena le faltan muchos a la vez, es un solo hallazgo de la cadena | Resumen |
+| Fuera del listado (`off_catalog`) | Un producto con precio en `price_snapshots`, con mapeo activo, cuyo EAN no está en el listado (`TAXONOMY_BY_EAN`) ni en los agregados (`catalog_extra_eans`). No llega al cliente: la vista lo filtra (043) | Resumen |
+| Nombre que no coincide (`name_mismatch`) | El nombre en la cadena no trae la marca del listado, o dice otro tamaño que el formato del listado. Solo marca a la cadena que difiere de las demás (ver umbrales) | Resumen |
+| Etiquetas (`labels`) | Marca o categoría vacías, o la misma escrita de más de una manera ("DIA" y "DÍA") | Resumen |
+| **Filas repetidas** | | |
+| Dos filas (`duplicate_rows`) | Dos filas del mismo producto, cadena, día y zona en la vista del cliente. Con la migración 041 la vista deja una sola, así que debería dar cero: queda como control | Resumen |
+| Dos mapeos (`duplicate_mappings`) | Dos mapeos web activos del mismo EAN en una cadena (los de tienda y folleto no cuentan) | Resumen |
+| **Promociones** | | |
+| Promociones que desaparecen (`promos_disappeared`) | Una cadena que suele tener ofertas y hoy tiene muchas menos. Es el cálculo del recuadro de promociones de Publicación (`src/shared/promoHealth.ts`) | Al momento |
+| Tarjeta en Promoción_1 (`card_in_promo1`) | Promoción_1 trae una promoción de tarjeta (`isPaymentPromo`, `src/adapters/promoOrder.ts`) | Resumen |
+| Promoción sin precio (`promo_without_price`) | Una promoción del producto (no de tarjeta) con porcentaje en Promoción_1 y Precio_c/Oferta 1 vacío | Resumen |
+| Ofertas en La Reina o La Genovesa (`unparsed_offer`) | Una fila con `raw_data.unparsed_offer`: la web muestra una oferta que el adaptador todavía no lee | Al momento |
+| **Precios** | | |
+| Regular de días atrás o vacío (`regular_from_history`) | La fuente mostró solo la oferta y la fila lleva el último regular conocido (`raw_data.regular_from_history`) o va sin regular (`raw_data.regular_missing`). Reglas en `src/shared/regularPolicy.ts` | Resumen |
+
+Las otras cuatro reglas de precios del plan (salto del regular, regular que baja sin oferta, oferta y
+regular invertidos, lejos de las otras cadenas) son las mismas que marcan la historia de precios y
+viven en `src/shared/priceRules.ts`. Se enchufan como se explica abajo.
+
+## Los umbrales
+
+Todos en `src/monitor/thresholds.ts`. Los que el plan no fijaba dicen "(chosen)" en el código: se
+ajustan mirando el backfill de los últimos 30 días. Los principales:
+
+| Umbral | Valor | Para qué |
+| --- | --- | --- |
+| `historyDays` | 7 | Días anteriores que trae el cargador (series de precios y faltantes) |
+| `reopenWithinDays` | 3 | Un hallazgo que vuelve dentro de esos días es el mismo, no uno nuevo |
+| `missing.windowDays` / `minChainDays` | 7 / 5 | La semana que se mira, y los días con precio que necesita la cadena |
+| `missing.chainOutageShare` / `chainOutageMin` | 50 % / 10 | Desde ahí, un solo hallazgo de la cadena |
+| `priceGarbage.minRows` / `minShare` | 5 / 5 % | Filas reescritas por la limpieza en una cadena, en el día |
+| `promosDisappeared` | los del recuadro de Publicación | Ventana de 7 días, caída del 50 % |
+| `nameMismatch.sizeTolerancePct` | 3 % | Tamaños que cuentan como iguales |
+| `nameMismatch.minPeerAgreement` | 50 % | La cadena se marca solo si al menos la mitad de las otras cadenas que venden el EAN coinciden con el listado |
+
+Cada hallazgo guarda `rules_version`: la versión de la lógica (`RULES_LOGIC_VERSION`) más un hash de
+las reglas y los umbrales. Cambiar un umbral cambia la versión de lo que se marque desde ahí.
+
+## Los hallazgos
+
+Uno por regla, cadena y sujeto (casi siempre un producto; también una cadena entera, la corrida del
+día o un proveedor de promociones). Guarda los valores que lo dispararon (`evidence`), el motivo en
+palabras (`reason`), el primer y el último día, y cuántos días se vio.
+
+- **Abre** la primera vez que la regla lo encuentra.
+- **Se repite** al día siguiente: suma un día y actualiza los valores. No avisa de nuevo.
+- **Se resuelve solo** cuando la regla, evaluada, deja de encontrarlo.
+- **Vuelve** dentro de `reopenWithinDays` (por ejemplo, la tarjeta de Carrefour, que falta todos los
+  miércoles): es el mismo hallazgo, con su primer día y su "Está bien", y no avisa como nuevo.
+
+## Dónde avisa
+
+- **Telegram, al momento:** solo las reglas marcadas así, cuando abre la alerta de su regla y cadena
+  con un hallazgo nuevo.
+- **Telegram, un resumen por día:** en la pasada de las 10:00. Primero las cuentas por regla y por
+  cadena (los nuevos y los que siguen abiertos), después ejemplos de los nuevos. Sale todos los días,
+  aunque no haya nada: si un día no llega, el servidor o el orquestador están caídos. Va con
+  severidad `warning`, porque con `TELEGRAM_MIN_SEVERITY` por defecto lo `info` no llega. Avisa
+  también si la pasada al cerrar la corrida no corrió o falló.
+- **Alertas** (tabla `alerts`, pantalla Alertas del panel): una alerta por regla y cadena, con
+  `fingerprint = monitor:<regla>:<cadena|all>`, tipo `data_quality` (o `price_anomaly` en precios
+  basura). Se resuelve sola cuando su último hallazgo abierto se resuelve o se descarta. Las de las
+  reglas de resumen abren y cierran sin Telegram.
+- **Panel:** el recuadro "Controles del día" de Publicación lee `GET /v1/monitor/findings`.
+
+## "Está bien"
+
+Quien hace el control del día puede descartar un hallazgo con un motivo:
+
+```
+POST /v1/monitor/findings/<id>/dismiss   { "reason": "..." }
+```
+
+Queda guardado quién y cuándo. Mientras la regla lo siga encontrando, no vuelve a avisar ni cuenta
+como abierto. `GET /v1/monitor/rules?days=30` cuenta, por regla, cuántos hallazgos se abrieron y
+cuántos se descartaron: una regla que casi siempre se descarta se ajusta o se apaga. Las rutas y sus
+respuestas están en `API.md` (sección Monitoring).
+
+## Hacia atrás: el backfill
+
+```bash
+# Solo mira: resumen por regla y cadena, sin escribir nada
+npx tsx --env-file=.env scripts/monitor-backfill.ts --from=2026-11-15 --to=2026-12-14
+
+# La lista de una regla, o de un producto
+npx tsx --env-file=.env scripts/monitor-backfill.ts --from=... --to=... --show=name_mismatch
+npx tsx --env-file=.env scripts/monitor-backfill.ts --from=... --to=... --show=all --ean=<ean>
+
+# Guarda los hallazgos, un día por vez y del más viejo al más nuevo, sin alertas ni Telegram
+npx tsx --env-file=.env scripts/monitor-backfill.ts --from=... --to=... --apply
+```
+
+`--rules=a,b` limita las reglas. Sirve para ajustar los umbrales y para revisar la historia
+corregida. Con `--apply`, conviene correrlo sobre días anteriores a los que ya tienen hallazgos de
+las pasadas diarias: un hallazgo vivo cuyo último día es posterior al día del backfill no se toca.
+
+Cada día tarda unos segundos (lee la vista del cliente de a un día, porque la vista sin acotar se
+pasa del tiempo máximo).
+
+## Cómo se enchufa una regla de precios
+
+Las reglas que miran días anteriores usan `seriesRule(meta, judge)` de `src/monitor/rules.ts`. El
+cargador (`src/monitor/load.ts`) ya trae los `historyDays` anteriores de `client_base`, así que no
+hay que tocar nada más:
+
+```ts
+// src/monitor/rules.ts
+const regularJump = seriesRule(
+  {
+    id: 'regular_jump',
+    title: 'Salto del regular',
+    group: 'precios',
+    description: 'El regular cambia más de un 20 % contra el día anterior (decisión 6).',
+    request: '#7',
+    notify: 'summary',
+    severity: 'info',
+    alertType: 'data_quality',
+    phases: ALL_PHASES,
+  },
+  (series, ctx) => {
+    // series: DailyPoint[] del producto en la cadena, del más viejo al de hoy.
+    // series.at(-1)!.row es la fila de hoy (ClientRow: regular, offer1, promo1, lowest…).
+    // ctx.peers: las filas del mismo EAN en las otras cadenas, hoy (filtrar por canal,
+    // ctx.canal empieza con SPM o MAY). ctx.thresholds: los umbrales.
+    const verdict = judgeRegularJump(toPricePoints(series)); // de src/shared/priceRules.ts
+    return verdict ? { reason: verdict.reason, values: verdict.values } : null;
+  },
+);
+// …y sumarla a MONITOR_RULES, en el orden de la tabla.
+```
+
+Los umbrales de esas reglas van en `thresholds.ts`. Si cambia la lógica de una regla (no solo un
+umbral), se sube `RULES_LOGIC_VERSION`.
+
+Cualquier otra regla es un `MonitorRule { meta, evaluate(input, ctx) }`: recibe el día
+(`MonitorInput`) y devuelve los hallazgos, o `null` si le falta un dato para decidir (entonces no
+resuelve los suyos). Lleva su test en `rules.test.ts`, con datos inventados.

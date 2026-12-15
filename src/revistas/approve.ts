@@ -534,11 +534,17 @@ export interface ManualAddBody {
   price: number;
   promoPrice?: number;
   promoText?: string;
+  /** The operator's say on the regular, as on approve; omit or null to let decision 3 decide. */
+  regular?: RegularChoice | null;
   note?: string;
   reviewedBy?: string;
 }
 
-/** Manually add a product the AI missed: creates an approved manual item + snapshot. */
+/**
+ * Manually add a product the AI missed: creates an approved manual item +
+ * snapshot. It is approved on the spot, so the operator's say on the regular
+ * comes with it, checked and recorded as on approve.
+ */
 export async function addManualItem(
   magazineId: string,
   supermarketId: string,
@@ -547,16 +553,19 @@ export async function addManualItem(
 ): Promise<ApproveResult> {
   await assertMagazineCarryActive(magazineId);
 
-  const { productId, ean } = await resolveProductForApprove({
-    ean: body.ean,
-    productId: body.productId,
-  });
-
   const prices: SnapshotPrices = {
     price: body.price,
     promoPrice: body.promoPrice ?? null,
     promoText: body.promoText ?? null,
   };
+  // Before resolving the product, which can already create its master.
+  const regularChoice = body.regular ?? null;
+  assertRegularChoice(prices, regularChoice);
+
+  const { productId, ean } = await resolveProductForApprove({
+    ean: body.ean,
+    productId: body.productId,
+  });
 
   const spId = await ensureSupermarketProduct(supermarketId, productId, magazineId);
   const snapshotId = await ensureTodayRevistaSnapshot({
@@ -564,6 +573,7 @@ export async function addManualItem(
     prices,
     siteProductName: null,
     tierUsed: 'manual',
+    regularChoice,
   });
 
   const { data, error } = await db
@@ -589,6 +599,8 @@ export async function addManualItem(
       reason: 'Agregado manualmente por el revisor',
       candidates: [],
       status: 'approved',
+      // Where the review shows the choice back and an edit keeps it.
+      approved_override: regularChoice ? { regular: regularChoice } : null,
       note: body.note ?? null,
       reviewed_by: body.reviewedBy ?? null,
       reviewed_at: new Date().toISOString(),

@@ -2198,9 +2198,13 @@ Collapse one duplicate group (`supermarket_product_id` + `day`). Keeps offer
 
 Manually add a product the AI missed. Body: `page_number` (int, required),
 `ean` (preferred Catálogo EAN) **or** `product_id` (legacy), `price` (required),
-`promo_price?`, `promo_text?`, `note?`, `reviewed_by?`. Creates an `approved`,
-`method: "manual"` item + mapping + snapshot. Response shape = `approve`.
-Same Catálogo EAN gate as approve (`400` if EAN missing / not in catalog).
+`promo_price?`, `promo_text?`, `regular?` (the operator's choice, same shape
+and rule as on `approve`; omit or `null` to let decision 3 decide), `note?`,
+`reviewed_by?`. Creates an `approved`, `method: "manual"` item + mapping +
+snapshot; a choice is stored in `approved_override.regular` and comes back as
+`regular_choice`. Response shape = `approve`. Same Catálogo EAN gate as approve
+(`400` if EAN missing / not in catalog), and `400` for a `manual` regular not
+above the flyer's price (nothing is written).
 
 ### `POST /v1/revistas/:magazineId/finalize`
 

@@ -1488,6 +1488,7 @@ const ManualAddBodySchema = z
     price: z.number().nonnegative(),
     promo_price: z.number().nonnegative().optional(),
     promo_text: z.string().max(500).optional(),
+    regular: RegularChoiceBody.optional(),
     note: z.string().max(1000).optional(),
     reviewed_by: z.string().max(200).optional(),
   })
@@ -1518,6 +1519,7 @@ revistasRouter.post('/:magazineId/items', async (req: Request, res: Response) =>
       price: body.price,
       promoPrice: body.promo_price,
       promoText: body.promo_text,
+      regular: body.regular,
       note: body.note,
       reviewedBy: body.reviewed_by,
     });

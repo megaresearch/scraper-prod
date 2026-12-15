@@ -89,6 +89,7 @@ export async function runMonitorPass(args: PassArgs): Promise<PassOutcome> {
         chainNames: new Map(input.chains.map((c) => [c.id, c.name])),
         rulesVersion: result.version,
         notify: args.notify ?? !backfill,
+        openedIds: new Set(stored.opened.map((f) => f.id)),
       });
     }
     if (result.errors.length > 0) {
@@ -105,6 +106,7 @@ export async function runMonitorPass(args: PassArgs): Promise<PassOutcome> {
       rule_errors: result.errors,
       found: result.findings.length,
       opened: stored.opened.length,
+      reopened: stored.reopened,
       refreshed: stored.refreshed,
       resolved: stored.resolved.length,
       by_rule: countBy(result.findings.map((f) => f.ruleId)),

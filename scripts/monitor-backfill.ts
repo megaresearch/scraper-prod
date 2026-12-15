@@ -5,8 +5,9 @@
  * only make sense live (day not closed, bank promotions in zero).
  *
  * Dry run (default): nothing is written. Prints, by rule and chain, how many
- * findings would open (a run of consecutive days is one finding), how many
- * products they cover and how many finding-days they add up to.
+ * findings would open (the days of one subject are one finding, as the store
+ * keeps them: a gap shorter than reopenWithinDays does not split it), how
+ * many products they cover and how many finding-days they add up to.
  *
  * --apply: one 'backfill' pass per day, oldest first, into monitor_passes and
  * monitor_findings, as the daily passes would have left them (a finding that
@@ -20,7 +21,8 @@
  */
 import { db } from '../src/shared/db.js';
 import { MONITOR_RULES, evaluateRules, findingKey } from '../src/monitor/rules.js';
-import { loadMonitorInput, newLoaderCache } from '../src/monitor/load.js';
+import { addDays, loadMonitorInput, newLoaderCache } from '../src/monitor/load.js';
+import { MONITOR_THRESHOLDS } from '../src/monitor/thresholds.js';
 import { runMonitorPass } from '../src/monitor/pass.js';
 import type { FindingDraft } from '../src/monitor/types.js';
 
@@ -61,7 +63,10 @@ function days(a: string, b: string): string[] {
   return out;
 }
 
-/** One finding as the daily passes would have kept it: consecutive days of the same key. */
+/**
+ * One finding as the daily passes would have kept it: the days of the same
+ * key, with gaps of less than reopenWithinDays (the store reopens those).
+ */
 interface Episode {
   draft: FindingDraft;
   firstDay: string;
@@ -74,6 +79,7 @@ async function main(): Promise<void> {
   const cache = newLoaderCache();
   const episodes: Episode[] = [];
   const live = new Map<string, Episode>();
+  const resolved = new Map<string, Episode>();
   const { data: chains, error } = await db.from('supermarkets').select('id, name');
   if (error) throw error;
   const chainNames = new Map((chains ?? []).map((c) => [c.id as string, c.name as string]));
@@ -92,7 +98,7 @@ async function main(): Promise<void> {
       out.result.skipped.forEach((id) => skippedEver.add(id));
       out.result.errors.forEach((e) => errors.push(`${day} ${e.ruleId}: ${e.message}`));
       console.log(
-        `${day}: ${findings.length} findings, ${out.stored.opened.length} opened, ${out.stored.resolved.length} resolved (${Date.now() - started} ms)`,
+        `${day}: ${findings.length} findings, ${out.stored.opened.length} opened, ${out.stored.reopened} reopened, ${out.stored.resolved.length} resolved (${Date.now() - started} ms)`,
       );
     } else {
       const input = await loadMonitorInput({ day, mode: 'historical', phase: 'backfill', cache });
@@ -108,7 +114,13 @@ async function main(): Promise<void> {
     for (const draft of findings) {
       const key = findingKey(draft);
       seen.add(key);
-      const ep = live.get(key);
+      let ep = live.get(key);
+      const back = resolved.get(key);
+      if (!ep && back && back.lastDay >= addDays(day, -MONITOR_THRESHOLDS.reopenWithinDays)) {
+        ep = back;
+        live.set(key, back);
+        resolved.delete(key);
+      }
       if (ep) {
         ep.draft = draft;
         ep.lastDay = day;
@@ -122,12 +134,15 @@ async function main(): Promise<void> {
     // Same as the store: a finding of an evaluated rule that did not come back is resolved.
     const ran = new Set(evaluated);
     for (const [key, ep] of live) {
-      if (!seen.has(key) && ran.has(ep.draft.ruleId)) live.delete(key);
+      if (!seen.has(key) && ran.has(ep.draft.ruleId)) {
+        live.delete(key);
+        resolved.set(key, ep);
+      }
     }
   }
 
   const chain = (id: string | null) => (id ? (chainNames.get(id) ?? id) : 'todas');
-  console.log('\nBy rule and chain (findings = runs of consecutive days; products = distinct subjects):');
+  console.log('\nBy rule and chain (findings as the store keeps them; subjects = distinct products or chains):');
   for (const rule of MONITOR_RULES) {
     const mine = episodes.filter((e) => e.draft.ruleId === rule.meta.id);
     if (mine.length === 0) {

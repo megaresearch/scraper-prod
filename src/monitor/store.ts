@@ -9,14 +9,20 @@
  *     passes on the same day count once);
  *   - a live finding of a rule the pass evaluated that is no longer found is
  *     resolved. A dismissed one keeps status 'dismissed', so the dismissal
- *     still counts for its rule.
+ *     still counts for its rule;
+ *   - a draft whose finding was resolved within reopenWithinDays of the day
+ *     reopens it (thresholds.ts): same first day, one more day, and still
+ *     dismissed if it was. It is not counted as opened, so it does not
+ *     notify again.
  * Findings whose last_day is after the evaluated day (a backfill over older
  * days) are left alone.
  */
 
 import { db, fetchAllPages, PG_IN_CHUNK_SIZE } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
+import { addDays } from './load.js';
 import { findingKey, type EvaluationResult } from './rules.js';
+import { MONITOR_THRESHOLDS } from './thresholds.js';
 import type { FindingDraft, MonitorPhase } from './types.js';
 
 export const FINDING_COLUMNS =
@@ -139,8 +145,32 @@ function storedKey(f: StoredFinding): string {
   return findingKey({ ruleId: f.rule_id, supermarketId: f.supermarket_id, subjectKey: f.subject_key });
 }
 
+/** Resolved findings of these rules last seen in the `withinDays` before `day`; the latest per key. */
+async function loadRecentlyResolved(
+  ruleIds: string[],
+  day: string,
+  withinDays: number,
+): Promise<Map<string, StoredFinding>> {
+  if (ruleIds.length === 0 || withinDays <= 0) return new Map();
+  const rows = await fetchAllPages<StoredFinding>((from, to) =>
+    db
+      .from('monitor_findings')
+      .select(FINDING_COLUMNS)
+      .in('rule_id', ruleIds)
+      .not('resolved_at', 'is', null)
+      .gte('last_day', addDays(day, -withinDays))
+      .lt('last_day', day)
+      .order('last_day', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return new Map(rows.map((f) => [storedKey(f), f]));
+}
+
 export interface StoreResult {
   opened: StoredFinding[];
+  /** Resolved findings found again within reopenWithinDays (not new). */
+  reopened: number;
   refreshed: number;
   resolved: StoredFinding[];
   /** Live findings of the evaluated rules after the pass. */
@@ -211,21 +241,50 @@ export async function storeFindings(args: {
   passId: string;
   runId: string | null;
   result: EvaluationResult;
+  reopenWithinDays?: number;
 }): Promise<StoreResult> {
   const { day, passId, runId, result } = args;
   const now = new Date().toISOString();
   const live = await loadLiveFindings(result.evaluated);
   const liveByKey = new Map(live.map((f) => [storedKey(f), f]));
+  const recent = await loadRecentlyResolved(
+    result.evaluated,
+    day,
+    args.reopenWithinDays ?? MONITOR_THRESHOLDS.reopenWithinDays,
+  );
 
   const toInsert: ReturnType<typeof newRow>[] = [];
   const toUpdate: StoredFinding[] = [];
+  let reopened = 0;
   const seen = new Set<string>();
   for (const draft of result.findings) {
     const key = findingKey(draft);
     seen.add(key);
     const existing = liveByKey.get(key);
     if (!existing) {
-      toInsert.push(newRow(draft, { day, passId, runId, version: result.version, now }));
+      const back = recent.get(key);
+      if (!back) {
+        toInsert.push(newRow(draft, { day, passId, runId, version: result.version, now }));
+        continue;
+      }
+      reopened += 1;
+      toUpdate.push({
+        ...back,
+        status: back.dismissed_at ? 'dismissed' : 'open',
+        resolved_at: null,
+        resolved_day: null,
+        product_id: draft.productId ?? back.product_id,
+        ean: draft.ean ?? back.ean,
+        subject_label: draft.subjectLabel ?? back.subject_label,
+        reason: draft.reason,
+        evidence: draft.values,
+        rules_version: result.version,
+        last_day: day,
+        days_count: back.days_count + 1,
+        last_pass_id: passId,
+        last_run_id: runId ?? back.last_run_id,
+        last_seen_at: now,
+      });
       continue;
     }
     if (existing.last_day > day) continue;
@@ -263,17 +322,20 @@ export async function storeFindings(args: {
 
   const resolvedIds = new Set(toResolve.map((f) => f.id));
   const updatedById = new Map(toUpdate.map((f) => [f.id, f]));
+  const liveIds = new Set(live.map((f) => f.id));
   const after = [
     ...live.filter((f) => !resolvedIds.has(f.id)).map((f) => updatedById.get(f.id) ?? f),
+    ...toUpdate.filter((f) => !liveIds.has(f.id)),
     ...opened,
   ];
   logger.info(
-    { day, passId, opened: opened.length, refreshed: toUpdate.length, resolved: toResolve.length },
+    { day, passId, opened: opened.length, reopened, refreshed: toUpdate.length - reopened, resolved: toResolve.length },
     'monitor findings stored',
   );
   return {
     opened,
-    refreshed: toUpdate.length,
+    reopened,
+    refreshed: toUpdate.length - reopened,
     resolved: toResolve.map((f) => ({
       ...f,
       status: f.status === 'open' ? 'resolved' : f.status,

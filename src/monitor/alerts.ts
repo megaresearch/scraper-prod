@@ -53,6 +53,11 @@ export async function syncMonitorAlerts(args: {
   chainNames: ReadonlyMap<string, string>;
   rulesVersion: string;
   notify: boolean;
+  /**
+   * Findings this pass opened. An alert that (re)opens only for findings
+   * that came back (reopenWithinDays) stays silent: nothing is new.
+   */
+  openedIds?: ReadonlySet<string>;
 }): Promise<SyncAlertsResult> {
   const evaluated = new Set(args.evaluated);
   const groups = new Map<string, StoredFinding[]>();
@@ -98,7 +103,8 @@ export async function syncMonitorAlerts(args: {
           days: f.days_count,
         })),
       },
-      silent: isSilent(meta, args.notify),
+      silent:
+        isSilent(meta, args.notify) || (args.openedIds !== undefined && !findings.some((f) => args.openedIds!.has(f.id))),
     });
     result.raised += 1;
   }

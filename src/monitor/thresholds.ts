@@ -17,6 +17,13 @@ import { DEFAULT_PROMO_HEALTH_OPTIONS, type PromoHealthOptions } from '../shared
 export interface MonitorThresholds {
   /** Previous days of the client view the loader brings (series and Faltante). (chosen) */
   historyDays: number;
+  /**
+   * A finding that comes back within this many days of its last day is the
+   * same finding again: it keeps its first day, its days and its "Está
+   * bien", and does not count or notify as new. Carrefour's card deal is
+   * gone every Wednesday and back on Thursday. 0 turns it off. (chosen)
+   */
+  reopenWithinDays: number;
   missing: {
     /** Previous days looked at. (chosen) */
     windowDays: number;
@@ -60,6 +67,7 @@ export interface MonitorThresholds {
 
 export const MONITOR_THRESHOLDS: MonitorThresholds = {
   historyDays: 7,
+  reopenWithinDays: 3,
   missing: {
     windowDays: 7,
     minChainDays: 5,

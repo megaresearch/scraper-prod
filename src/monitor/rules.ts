@@ -8,9 +8,11 @@
  * one FindingDraft per rule, chain and subject. Storing, de-duplicating across
  * days and notifying live in store.ts and pass.ts.
  *
- * Thresholds live in thresholds.ts. MONITOR_RULES_VERSION changes whenever a
- * threshold, the rule list or RULES_LOGIC_VERSION changes; every finding
- * stores it.
+ * Thresholds live in thresholds.ts; the price ones can be overridden from the
+ * panel (monitor_settings, see settings.ts), so each pass passes the
+ * effective ones in. The rules version (monitorRulesVersion) changes whenever
+ * a threshold, the rule list or RULES_LOGIC_VERSION changes; every finding
+ * stores the one of the pass that marked it.
  *
  * Rules that need a product's previous days in the same chain are built with
  * `seriesRule`: the loader already brings `historyDays` of the client view,
@@ -65,8 +67,10 @@ export interface RuleMeta {
   /** Short name, as in the plan's table (Spanish). */
   title: string;
   group: RuleGroup;
-  /** What it marks, in words (Spanish). */
+  /** What it marks, in words (Spanish), with the code defaults. */
   description: string;
+  /** The description with the thresholds in use, for rules whose text quotes one. */
+  describe?: (thresholds: MonitorThresholds) => string;
   /** Client request it comes from (#1…#8), if any. */
   request: string | null;
   /** 'immediate' = Telegram when its alert opens; 'summary' = only the daily summary. */
@@ -1197,6 +1201,18 @@ function priceVerdict(flag: PriceFlag): SeriesVerdict {
   };
 }
 
+/** "20 %", "12,5 %": a threshold in a rule's description. */
+function fmtThresholdPct(pct: number): string {
+  return `${String(pct).replace('.', ',')} %`;
+}
+
+const CHAINS_IN_WORDS = ['una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez'];
+
+/** "una", "dos"…: a count of chains in words, digits past ten. */
+function chainsInWords(n: number): string {
+  return CHAINS_IN_WORDS[n - 1] ?? String(n);
+}
+
 /** A single-series price rule, judged on the evaluated day only. */
 function priceSeriesRule(meta: RuleMeta, ruleId: PriceRuleId): MonitorRule {
   return seriesRule(meta, (series, ctx) => {
@@ -1213,6 +1229,8 @@ const regularJump = priceSeriesRule(
     title: 'Salto del regular',
     group: 'precios',
     description: 'El regular cambia más de un 20 % contra el último día con regular, para arriba o para abajo.',
+    describe: (t) =>
+      `El regular cambia más de un ${fmtThresholdPct(t.prices.jumpPct)} contra el último día con regular, para arriba o para abajo.`,
     request: '#7',
     notify: 'summary',
     severity: 'info',
@@ -1229,6 +1247,8 @@ const regularDropWithoutOffer = priceSeriesRule(
     group: 'precios',
     description:
       'El regular baja más de un 10 % sin precio tachado, oferta ni promoción del producto: puede ser una oferta que la fuente no muestra como tal.',
+    describe: (t) =>
+      `El regular baja más de un ${fmtThresholdPct(t.prices.dropPct)} sin precio tachado, oferta ni promoción del producto: puede ser una oferta que la fuente no muestra como tal.`,
     request: '#2',
     notify: 'summary',
     severity: 'info',
@@ -1260,6 +1280,8 @@ const farFromPeers = seriesRule(
     group: 'precios',
     description:
       'El regular (o el precio más bajo, si no hay regular) está a un 50 % o más de la mediana de las otras cadenas del mismo canal, con al menos dos para comparar.',
+    describe: (t) =>
+      `El regular (o el precio más bajo, si no hay regular) está a un ${fmtThresholdPct(t.prices.peerDeviationPct)} o más de la mediana de las otras cadenas del mismo canal, con al menos ${chainsInWords(t.prices.minPeers)} para comparar.`,
     request: '#7',
     notify: 'summary',
     severity: 'info',
@@ -1313,6 +1335,11 @@ export function ruleMeta(id: string, rules: readonly MonitorRule[] = MONITOR_RUL
   return rules.find((r) => r.meta.id === id)?.meta;
 }
 
+/** What a rule marks, with the thresholds in use. */
+export function ruleDescription(meta: RuleMeta, thresholds: MonitorThresholds = MONITOR_THRESHOLDS): string {
+  return meta.describe ? meta.describe(thresholds) : meta.description;
+}
+
 function computeVersion(rules: readonly MonitorRule[], thresholds: MonitorThresholds): string {
   const hash = createHash('sha256')
     .update(JSON.stringify({ rules: rules.map((r) => r.meta.id), thresholds }))
@@ -1321,7 +1348,23 @@ function computeVersion(rules: readonly MonitorRule[], thresholds: MonitorThresh
   return `${RULES_LOGIC_VERSION}.${hash}`;
 }
 
-/** Stored on every finding: logic version + a hash of the rule list and the thresholds. */
+/**
+ * The rules version of a pass with these thresholds: logic version + a hash
+ * of the rule list and the thresholds. Stored on the pass and its findings,
+ * so a threshold changed from the panel shows on what is marked after it.
+ */
+export function monitorRulesVersion(
+  thresholds: MonitorThresholds,
+  rules: readonly MonitorRule[] = MONITOR_RULES,
+): string {
+  return computeVersion(rules, thresholds);
+}
+
+/**
+ * The version with the code defaults of thresholds.ts. A pass uses
+ * monitorRulesVersion(effective thresholds): the same while monitor_settings
+ * holds the seed values.
+ */
 export const MONITOR_RULES_VERSION = computeVersion(MONITOR_RULES, MONITOR_THRESHOLDS);
 
 export interface EvaluationResult {

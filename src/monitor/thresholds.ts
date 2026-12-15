@@ -1,10 +1,19 @@
 /**
  * Monitoring thresholds: every number the rules in rules.ts compare against.
  *
- * Change them here, in one commit, after looking at the backfill
- * (scripts/monitor-backfill.ts) over the last 30 days. Each finding stores the
- * rules version (MONITOR_RULES_VERSION in rules.ts), which hashes this object,
- * so a change here shows up on every finding marked after it.
+ * These are the CODE DEFAULTS. The price thresholds (`prices`) live in the
+ * database, table monitor_settings (migration 046, seeded with the values
+ * below), and are changed from the panel: Configuración → "Umbrales del
+ * monitoreo", or PUT /v1/monitor/settings/prices. Each pass and each price
+ * history request reads them (src/monitor/settingsStore.ts); a missing or
+ * invalid row falls back to the values here, with a warning in the log and
+ * Sentry. The other families are changed here, in one commit.
+ *
+ * Before changing a value, look at the backfill (scripts/monitor-backfill.ts,
+ * which also reads the database) over the last 30 days. Each finding stores
+ * the rules version of its pass (monitorRulesVersion in rules.ts), which
+ * hashes the thresholds the pass used, so a change shows up on every finding
+ * marked after it.
  *
  * Values the plan did not fix are marked "(chosen)": tune them with the
  * backfill and the daily review. See docs/MONITOREO.md.
@@ -69,6 +78,10 @@ export interface MonitorThresholds {
    * (src/shared/priceRules.ts): the regular's jump (decision 6, 20 %), the
    * drop without an offer (10 %, chosen), and how far from the other chains
    * of the channel a price is far (50 % with at least 2 chains, chosen).
+   *
+   * Editable from the panel: these are the defaults and the seed of
+   * monitor_settings key 'prices'; the passes and the price history use the
+   * database row (src/monitor/settings.ts has the allowed ranges).
    */
   prices: PriceRuleOptions;
 }

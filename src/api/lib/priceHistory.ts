@@ -15,13 +15,19 @@
  * `Fecha_Relevamiento` keeps the exact day. Without that index the queries
  * still work, scanning price_snapshots once per day.
  *
- * The evaluated window is cached for a few minutes, so changing filters or
- * pages does not read the database again.
+ * The thresholds of the rules are the monitoring's (monitor_settings,
+ * editable from the panel, over the code defaults; src/monitor/settings.ts),
+ * read on every request, so the screen marks what the monitoring marks.
+ *
+ * The evaluated window is cached for a few minutes, per window and
+ * thresholds, so changing filters or pages does not read the database again
+ * and a threshold changed from the panel applies on the next request.
  */
 
 import { db, fetchAllPages, PG_PAGE_SIZE } from '../../shared/db.js';
 import { logger } from '../../shared/logger.js';
-import type { PriceMarks, PriceRuleOptions } from '../../shared/priceRules.js';
+import { DEFAULT_PRICE_RULE_OPTIONS, type PriceMarks, type PriceRuleOptions } from '../../shared/priceRules.js';
+import { loadMonitorThresholds } from '../../monitor/settingsStore.js';
 import { addUtcDays } from './clientBaseWindow.js';
 import { CLIENT_DATA_FLOOR_DATE, todayInBuenosAires } from './exportClientBase.js';
 import {
@@ -218,16 +224,22 @@ export async function computePriceHistoryIndex(
 const cache = new Map<string, { at: number; value: PriceHistoryIndex }>();
 const inflight = new Map<string, Promise<PriceHistoryIndex>>();
 
-/** The evaluated window, cached for {@link CACHE_TTL_MS}; concurrent callers share one read. */
-export async function getPriceHistoryIndex(window: { from: string; to: string }): Promise<PriceHistoryIndex> {
-  const key = `${window.from}|${window.to}`;
+/**
+ * The evaluated window with these thresholds, cached for {@link CACHE_TTL_MS};
+ * concurrent callers share one read.
+ */
+export async function getPriceHistoryIndex(
+  window: { from: string; to: string },
+  options: PriceRuleOptions = DEFAULT_PRICE_RULE_OPTIONS,
+): Promise<PriceHistoryIndex> {
+  const key = `${window.from}|${window.to}|${JSON.stringify(options)}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
 
   const pending = inflight.get(key);
   if (pending) return pending;
 
-  const promise = computePriceHistoryIndex(window)
+  const promise = computePriceHistoryIndex(window, options)
     .then((value) => {
       cache.set(key, { at: Date.now(), value });
       for (const [k, v] of cache) {
@@ -255,6 +267,7 @@ export async function buildPriceHistory(
   args: { days?: number | undefined; to?: string | undefined } & PriceHistoryFilters,
 ): Promise<PriceHistoryPage> {
   const window = resolvePriceHistoryWindow(args);
-  const index = await getPriceHistoryIndex(window);
+  const { thresholds } = await loadMonitorThresholds();
+  const index = await getPriceHistoryIndex(window, thresholds.prices);
   return queryPriceHistory(index, args);
 }

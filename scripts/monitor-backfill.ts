@@ -18,11 +18,18 @@
  *
  * --show lists the findings of one rule (or all) with their days and reason;
  * --ean narrows that list to one product.
+ *
+ * Thresholds: the same as the daily passes, the database settings
+ * (monitor_settings: the price rules edited from the panel) over the code
+ * defaults of src/monitor/thresholds.ts, read once at the start and printed.
+ * To try other price thresholds, change them in the panel (or the table of a
+ * local copy) and run the dry run again.
  */
 import { db } from '../src/shared/db.js';
-import { MONITOR_RULES, evaluateRules, findingKey } from '../src/monitor/rules.js';
+import { MONITOR_RULES, evaluateRules, findingKey, monitorRulesVersion } from '../src/monitor/rules.js';
 import { addDays, loadMonitorInput, newLoaderCache } from '../src/monitor/load.js';
-import { MONITOR_THRESHOLDS } from '../src/monitor/thresholds.js';
+import { loadMonitorThresholds } from '../src/monitor/settingsStore.js';
+import { MONITOR_SETTING_KEYS } from '../src/monitor/settings.js';
 import { runMonitorPass } from '../src/monitor/pass.js';
 import type { FindingDraft } from '../src/monitor/types.js';
 
@@ -86,13 +93,26 @@ async function main(): Promise<void> {
   const skippedEver = new Set<string>();
   const errors: string[] = [];
 
+  // One read for the whole range: every day is judged with the same thresholds.
+  const { thresholds, settings } = await loadMonitorThresholds();
+
   console.log(`monitor backfill ${from} → ${to} (${range.length} days)${apply ? ' --apply' : ' (dry run)'}`);
+  for (const key of MONITOR_SETTING_KEYS) {
+    const s = settings[key];
+    const values = Object.entries(s.value).map(([k, v]) => `${k}=${String(v)}`).join(' ');
+    const origin =
+      s.source === 'db'
+        ? `database, saved ${s.updatedAt ?? '?'} by ${s.updatedBy ?? 'the seed'}`
+        : `CODE DEFAULTS, ${s.problem?.code}: ${s.problem?.detail}`;
+    console.log(`thresholds ${key}: ${values} (${origin})`);
+  }
+  console.log(`rules version ${monitorRulesVersion(thresholds)}`);
   for (const day of range) {
     const started = Date.now();
     let findings: FindingDraft[];
     let evaluated: string[];
     if (apply) {
-      const out = await runMonitorPass({ phase: 'backfill', day, cache, ...(only ? { only } : {}) });
+      const out = await runMonitorPass({ phase: 'backfill', day, cache, thresholds, ...(only ? { only } : {}) });
       findings = out.result.findings;
       evaluated = out.result.evaluated;
       out.result.skipped.forEach((id) => skippedEver.add(id));
@@ -101,8 +121,8 @@ async function main(): Promise<void> {
         `${day}: ${findings.length} findings, ${out.stored.opened.length} opened, ${out.stored.reopened} reopened, ${out.stored.resolved.length} resolved (${Date.now() - started} ms)`,
       );
     } else {
-      const input = await loadMonitorInput({ day, mode: 'historical', phase: 'backfill', cache });
-      const result = evaluateRules(input, { phase: 'backfill', ...(only ? { only } : {}) });
+      const input = await loadMonitorInput({ day, mode: 'historical', phase: 'backfill', thresholds, cache });
+      const result = evaluateRules(input, { phase: 'backfill', thresholds, ...(only ? { only } : {}) });
       findings = result.findings;
       evaluated = result.evaluated;
       result.skipped.forEach((id) => skippedEver.add(id));
@@ -116,7 +136,7 @@ async function main(): Promise<void> {
       seen.add(key);
       let ep = live.get(key);
       const back = resolved.get(key);
-      if (!ep && back && back.lastDay >= addDays(day, -MONITOR_THRESHOLDS.reopenWithinDays)) {
+      if (!ep && back && back.lastDay >= addDays(day, -thresholds.reopenWithinDays)) {
         ep = back;
         live.set(key, back);
         resolved.delete(key);

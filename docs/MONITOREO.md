@@ -84,15 +84,16 @@ cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
 | Promoción sin precio (`promo_without_price`) | Una promoción del producto (no de tarjeta) con porcentaje en Promoción_1 y Precio_c/Oferta 1 vacío | Resumen |
 | Ofertas en La Reina o La Genovesa (`unparsed_offer`) | Una fila con `raw_data.unparsed_offer`: la web muestra una oferta que el adaptador todavía no lee | Al momento |
 | **Precios** | | |
-| Salto del regular (`regular_jump`) | El regular cambia más de un 20 % contra el último día con regular, en la misma zona | Resumen |
-| Regular que baja sin oferta (`regular_drop_without_offer`) | El regular baja más de un 10 % sin tachado, oferta ni promoción del producto. Es lo que marca el Poett aerosol de Maxi Carrefour como se publicó | Resumen |
+| Salto del regular (`regular_jump`) | El regular cambia más de un 20 % (umbral editable) contra el último día con regular, en la misma zona | Resumen |
+| Regular que baja sin oferta (`regular_drop_without_offer`) | El regular baja más de un 10 % (umbral editable) sin tachado, oferta ni promoción del producto. Es lo que marca el Poett aerosol de Maxi Carrefour como se publicó | Resumen |
 | Regular de días atrás o vacío (`regular_from_history`) | La fuente mostró solo la oferta y la fila lleva el último regular conocido (`raw_data.regular_from_history`) o va sin regular (`raw_data.regular_missing`). Reglas en `src/shared/regularPolicy.ts` | Resumen |
 | Oferta y regular invertidos (`offer_not_below_regular`) | Precio_c/Oferta 1 o 2 igual al regular o mayor | Resumen |
-| Lejos de las otras cadenas (`far_from_peers`) | El regular (o el más bajo, sin regular) a un 50 % o más de la mediana de las otras cadenas del mismo canal, con al menos dos | Resumen |
+| Lejos de las otras cadenas (`far_from_peers`) | El regular (o el más bajo, sin regular) a un 50 % o más de la mediana de las otras cadenas del mismo canal, con al menos dos (los dos umbrales, editables) | Resumen |
 
 Salto, baja sin oferta, invertidos y lejos de las otras cadenas son las mismas reglas que marcan la
 historia de precios (`src/shared/priceRules.ts`), enchufadas con `seriesRule` como se explica abajo.
-Sus umbrales están en `thresholds.prices`. La serie se arma con las filas de la zona del día
+Sus umbrales son `thresholds.prices` y se cambian desde el panel (ver [Los umbrales de
+precios, en la base](#los-umbrales-de-precios-en-la-base)). La serie se arma con las filas de la zona del día
 evaluado: una visita a tienda en otra zona es otro precio, no un salto. Los días anteriores no traen
 las marcas de `raw_data`, así que solo el día evaluado sabe si su regular salió de la historia.
 
@@ -102,8 +103,10 @@ y de las bajas: algunos días pierde el precio tachado y la oferta sale como reg
 
 ## Los umbrales
 
-Todos en `src/monitor/thresholds.ts`. Los que el plan no fijaba dicen "(chosen)" en el código: se
-ajustan mirando el backfill de los últimos 30 días. Los principales:
+Todos tienen su valor por defecto en `src/monitor/thresholds.ts`. Los de precios (`prices.*`) viven
+además en la base y se cambian desde el panel, sin deploy (abajo); los demás se cambian en el código,
+en un commit. Los que el plan no fijaba dicen "(chosen)" en el código: se ajustan mirando el
+backfill de los últimos 30 días. Los principales:
 
 | Umbral | Valor | Para qué |
 | --- | --- | --- |
@@ -115,11 +118,43 @@ ajustan mirando el backfill de los últimos 30 días. Los principales:
 | `promosDisappeared` | los del recuadro de Publicación | Ventana de 7 días, caída del 50 % |
 | `nameMismatch.sizeTolerancePct` | 3 % | Tamaños que cuentan como iguales |
 | `nameMismatch.minPeerAgreement` | 50 % | La cadena se marca solo si al menos la mitad de las otras cadenas que venden el EAN coinciden con el listado |
-| `prices.jumpPct` / `dropPct` | 20 % / 10 % | Salto del regular (decisión 6) y baja sin oferta (el 10 % de la decisión 3) |
-| `prices.peerDeviationPct` / `minPeers` | 50 % / 2 | Lejos de las otras cadenas del canal |
+| `prices.jumpPct` / `dropPct` | 20 % / 10 % | Salto del regular (decisión 6) y baja sin oferta (el 10 % de la decisión 3). En la base |
+| `prices.peerDeviationPct` / `minPeers` | 50 % / 2 | Lejos de las otras cadenas del canal. En la base |
 
 Cada hallazgo guarda `rules_version`: la versión de la lógica (`RULES_LOGIC_VERSION`) más un hash de
-las reglas y los umbrales. Cambiar un umbral cambia la versión de lo que se marque desde ahí.
+las reglas y de los umbrales que usó la pasada (los de la base incluidos). Cambiar un umbral cambia
+la versión de lo que se marque desde ahí; cada pasada guarda también sus umbrales de precios en
+`monitor_passes.stats.price_thresholds`.
+
+### Los umbrales de precios, en la base
+
+Decisión de producto: los umbrales de las reglas de precios arrancan con los valores de la tabla de
+arriba, pero se pueden cambiar desde el panel. Viven en la tabla `monitor_settings` (migración 046),
+una fila por familia de umbrales: hoy solo `prices`, con `jumpPct`, `dropPct`, `peerDeviationPct` y
+`minPeers`. La migración la siembra con los valores del código, así que la versión de las reglas no
+cambia al desplegar.
+
+- **Cómo se cambian**: en el panel, Configuración → "Umbrales del monitoreo" ("Salto del regular",
+  "Regular que baja sin oferta" y "Lejos de las otras cadenas" con su mínimo de cadenas), o con
+  `PUT /v1/monitor/settings/prices` (`API.md`). Los porcentajes van de más de 0 a 100; las cadenas,
+  de 1 a 10. Se guarda quién (el nombre de la clave de API) y cuándo.
+- **Dónde se usan**: cada pasada (al cerrar una corrida, antes de la extracción de las 10:30 y el
+  backfill) los lee al empezar, y la historia de precios en cada pedido. La pantalla y el monitoreo
+  marcan siempre con los mismos. Un cambio vale desde la pasada siguiente; los hallazgos abiertos se
+  resuelven o siguen según lo que vea esa pasada. Las descripciones de las reglas en "Controles del
+  día" y en "Reglas del monitoreo" citan los umbrales en uso.
+- **Si la fila falta o no es válida** (o la tabla no se puede leer), se usan los valores del código,
+  con un aviso en el log y en Sentry (una vez por hora y problema). `GET /v1/monitor/settings` dice
+  de dónde sale cada valor (`source`) y por qué (`problem`), y el panel lo muestra.
+- **Quién puede**: solo las claves del panel (acceso completo). La clave del cliente y las demás
+  claves con alcance reciben 403, para leer y para cambiar.
+- **Antes de cambiar un umbral**, conviene ver cuánto marcaría: el backfill en seco lee los umbrales
+  de la base. En una copia local, cambiar la fila de `monitor_settings`, correr el backfill y
+  comparar con el de los valores actuales.
+- **Para sumar otra familia** (por ejemplo `missing`): una entrada en `MONITOR_SETTING_SCHEMAS` y
+  `MONITOR_SETTING_LIMITS` de `src/monitor/settings.ts` y su fila; la tabla no cambia.
+- **Volver atrás**: `migrations/rollback/046_monitor_settings.down.sql` borra la tabla; el código
+  sigue andando con los valores de `thresholds.ts`.
 
 ## Los hallazgos
 
@@ -177,7 +212,8 @@ npx tsx --env-file=.env scripts/monitor-backfill.ts --from=... --to=... --apply
 ```
 
 `--rules=a,b` limita las reglas. Sirve para ajustar los umbrales y para revisar la historia
-corregida. Con `--apply`, conviene correrlo sobre días anteriores a los que ya tienen hallazgos de
+corregida. Usa los mismos umbrales que las pasadas diarias (los de precios, de la base): los lee una
+vez al empezar y los imprime, con la versión de las reglas. Con `--apply`, conviene correrlo sobre días anteriores a los que ya tienen hallazgos de
 las pasadas diarias: un hallazgo vivo cuyo último día es posterior al día del backfill no se toca.
 
 Cada día tarda unos segundos (lee la vista del cliente de a un día, porque la vista sin acotar se
@@ -215,8 +251,9 @@ const regularJump = seriesRule(
 // …y sumarla a MONITOR_RULES, en el orden de la tabla.
 ```
 
-Los umbrales de esas reglas van en `thresholds.ts`. Si cambia la lógica de una regla (no solo un
-umbral), se sube `RULES_LOGIC_VERSION`.
+Los umbrales de esas reglas van en `thresholds.ts`. Si la descripción cita un umbral, la regla lleva
+también `describe(thresholds)`, para que el panel muestre el valor en uso. Si cambia la lógica de una
+regla (no solo un umbral), se sube `RULES_LOGIC_VERSION`.
 
 Cualquier otra regla es un `MonitorRule { meta, evaluate(input, ctx) }`: recibe el día
 (`MonitorInput`) y devuelve los hallazgos, o `null` si le falta un dato para decidir (entonces no

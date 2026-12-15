@@ -7,6 +7,13 @@
  *   POST /v1/monitor/findings/:id/dismiss    "Está bien", with a reason
  *   GET  /v1/monitor/rules?days=30           the rules, thresholds and how
  *                                            often each one is dismissed
+ *   GET  /v1/monitor/settings                the thresholds editable from the
+ *                                            panel (today the price rules)
+ *   PUT  /v1/monitor/settings/:key           change one family of them
+ *
+ * Panel only: full-access keys. Scoped keys (the client's, the in-store
+ * app's, promos) are already stopped by enforceScopes; the settings routes
+ * check it again, since they change what the monitoring marks.
  */
 
 import { Router, type Request, type Response } from 'express';
@@ -18,13 +25,24 @@ import { resolveAlertIfQuiet } from '../../monitor/alerts.js';
 import { todayInBuenosAires } from '../../instore/dates.js';
 import {
   MONITOR_RULES,
-  MONITOR_RULES_VERSION,
+  monitorRulesVersion,
   RULES_LOGIC_VERSION,
+  ruleDescription,
   ruleMeta,
   type RuleMeta,
 } from '../../monitor/rules.js';
+import {
+  isMonitorSettingKey,
+  MONITOR_SETTING_KEYS,
+  MONITOR_SETTING_LIMITS,
+  MONITOR_SETTING_SCHEMAS,
+  type MonitorSettingKey,
+  type ResolvedMonitorSetting,
+  type ResolvedMonitorThresholds,
+} from '../../monitor/settings.js';
+import { loadMonitorThresholds, saveMonitorSetting } from '../../monitor/settingsStore.js';
 import { FINDING_COLUMNS, loadFindingsOfDay, loadPasses, type StoredFinding } from '../../monitor/store.js';
-import { MONITOR_THRESHOLDS } from '../../monitor/thresholds.js';
+import type { MonitorThresholds } from '../../monitor/thresholds.js';
 import { ApiError } from '../lib/apiError.js';
 import { success } from '../lib/envelope.js';
 import { parseBody, parseQuery } from '../lib/parseQuery.js';
@@ -47,12 +65,13 @@ async function chainNames(): Promise<Map<string, string>> {
   return new Map((data ?? []).map((s) => [s.id as string, s.name as string]));
 }
 
-function ruleView(meta: RuleMeta) {
+/** A rule as the panel shows it; its description quotes the thresholds in use. */
+function ruleView(meta: RuleMeta, thresholds: MonitorThresholds) {
   return {
     id: meta.id,
     title: meta.title,
     group: meta.group,
-    description: meta.description,
+    description: ruleDescription(meta, thresholds),
     request: meta.request,
     notify: meta.notify,
     severity: meta.severity,
@@ -127,7 +146,12 @@ monitorRouter.get('/findings', async (req: Request, res: Response) => {
   }
   day ??= todayInBuenosAires();
 
-  const [all, passes, names] = await Promise.all([loadFindingsOfDay(day), loadPasses(day), chainNames()]);
+  const [all, passes, names, { thresholds }] = await Promise.all([
+    loadFindingsOfDay(day),
+    loadPasses(day),
+    chainNames(),
+    loadMonitorThresholds(),
+  ]);
   const findings = all.filter(
     (f) =>
       (!q.status || f.status === q.status) &&
@@ -154,7 +178,7 @@ monitorRouter.get('/findings', async (req: Request, res: Response) => {
       );
       const meta = ruleMeta(id);
       return {
-        rule: meta ? ruleView(meta) : { id, title: id, group: null, description: null, request: null, notify: null, severity: null },
+        rule: meta ? ruleView(meta, thresholds) : { id, title: id, group: null, description: null, request: null, notify: null, severity: null },
         counts: countStatuses(list),
         findings: list,
       };
@@ -164,7 +188,7 @@ monitorRouter.get('/findings', async (req: Request, res: Response) => {
     success({
       day,
       run_id: q.run_id ?? null,
-      rules_version: MONITOR_RULES_VERSION,
+      rules_version: monitorRulesVersion(thresholds),
       passes: passes.map((p) => ({
         id: p.id,
         phase: p.phase,
@@ -197,9 +221,9 @@ function countStatuses(list: Array<{ status: string; is_new: boolean }>) {
 
 monitorRouter.get('/findings/:id', async (req: Request, res: Response) => {
   const finding = await loadFinding(pathParam(req, 'id'));
-  const names = await chainNames();
+  const [names, { thresholds }] = await Promise.all([chainNames(), loadMonitorThresholds()]);
   const meta = ruleMeta(finding.rule_id);
-  res.json(success({ ...findingView(finding, names, null), rule: meta ? ruleView(meta) : null }));
+  res.json(success({ ...findingView(finding, names, null), rule: meta ? ruleView(meta, thresholds) : null }));
 });
 
 // =============================================================================
@@ -276,14 +300,17 @@ monitorRouter.get('/rules', async (req: Request, res: Response) => {
   const q = parseQuery(req, RulesQuery);
   const today = todayInBuenosAires();
   const since = addDays(today, -(q.days - 1));
-  const rows = await fetchAllPages<{ rule_id: string; status: string }>((from, to) =>
-    db
-      .from('monitor_findings')
-      .select('rule_id, status')
-      .gte('first_day', since)
-      .order('id', { ascending: true })
-      .range(from, to),
-  );
+  const [rows, { thresholds }] = await Promise.all([
+    fetchAllPages<{ rule_id: string; status: string }>((from, to) =>
+      db
+        .from('monitor_findings')
+        .select('rule_id, status')
+        .gte('first_day', since)
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    loadMonitorThresholds(),
+  ]);
   const stats = new Map<string, { findings: number; open: number; dismissed: number; resolved: number }>();
   for (const r of rows) {
     const s = stats.get(r.rule_id) ?? { findings: 0, open: 0, dismissed: 0, resolved: 0 };
@@ -296,14 +323,14 @@ monitorRouter.get('/rules', async (req: Request, res: Response) => {
 
   res.json(
     success({
-      rules_version: MONITOR_RULES_VERSION,
+      rules_version: monitorRulesVersion(thresholds),
       logic_version: RULES_LOGIC_VERSION,
-      thresholds: MONITOR_THRESHOLDS,
+      thresholds,
       window: { days: q.days, from: since, to: today },
       rules: MONITOR_RULES.map((r) => {
         const s = stats.get(r.meta.id) ?? { findings: 0, open: 0, dismissed: 0, resolved: 0 };
         return {
-          ...ruleView(r.meta),
+          ...ruleView(r.meta, thresholds),
           alert_type: r.meta.alertType,
           phases: r.meta.phases,
           stats: {
@@ -314,4 +341,75 @@ monitorRouter.get('/rules', async (req: Request, res: Response) => {
       }),
     }),
   );
+});
+
+// =============================================================================
+// GET /v1/monitor/settings
+// PUT /v1/monitor/settings/:key
+//
+// The thresholds editable from the panel (monitor_settings, migration 046;
+// src/monitor/settings.ts). Today one family, `prices`: the price rules shared
+// by the monitoring and the price history screen. Each entry says what the
+// rules use now (`value`), the code defaults, where the value comes from
+// ('db', or 'default' with the problem: no row, an invalid row, the table
+// unreadable), who saved it and when, and the allowed ranges.
+//
+// PUT takes the whole family (every field, nothing else), validated against
+// the ranges, and records the API key's name and the time. The next pass and
+// the next price history request use it. Returns the same as the GET.
+// =============================================================================
+
+/** Settings change what the monitoring marks: full-access (panel) keys only. */
+function requirePanelKey(req: Request): void {
+  const scopes = req.apiKey?.scopes;
+  if (scopes && scopes.length > 0) {
+    throw ApiError.forbidden('Monitoring settings require a full-access API key');
+  }
+}
+
+function settingView<K extends MonitorSettingKey>(s: ResolvedMonitorSetting<K>) {
+  return {
+    key: s.key,
+    value: s.value,
+    defaults: s.defaults,
+    source: s.source,
+    problem: s.problem,
+    updated_at: s.updatedAt,
+    updated_by: s.updatedBy,
+    limits: MONITOR_SETTING_LIMITS[s.key],
+  };
+}
+
+function settingsView(resolved: ResolvedMonitorThresholds) {
+  return {
+    rules_version: monitorRulesVersion(resolved.thresholds),
+    settings: Object.fromEntries(MONITOR_SETTING_KEYS.map((key) => [key, settingView(resolved.settings[key])])),
+  };
+}
+
+monitorRouter.get('/settings', async (req: Request, res: Response) => {
+  requirePanelKey(req);
+  res.json(success(settingsView(await loadMonitorThresholds())));
+});
+
+monitorRouter.put('/settings/:key', async (req: Request, res: Response) => {
+  requirePanelKey(req);
+  const key = pathParam(req, 'key');
+  if (!isMonitorSettingKey(key)) throw ApiError.notFound(`Setting "${key}"`);
+  const value = parseBody(req, MONITOR_SETTING_SCHEMAS[key]);
+  const before = await loadMonitorThresholds();
+  const by = req.apiKey?.name ?? null;
+  await saveMonitorSetting(key, value, by);
+  const after = await loadMonitorThresholds();
+  logger.info(
+    {
+      key,
+      before: before.settings[key].value,
+      after: after.settings[key].value,
+      by,
+      rulesVersion: monitorRulesVersion(after.thresholds),
+    },
+    'monitor setting changed',
+  );
+  res.json(success(settingsView(after)));
 });

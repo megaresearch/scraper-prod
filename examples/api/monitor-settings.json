@@ -1,0 +1,23 @@
+{
+  "data": {
+    "rules_version": "2.991d00b5",
+    "settings": {
+      "prices": {
+        "key": "prices",
+        "value": { "jumpPct": 25, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 },
+        "defaults": { "jumpPct": 20, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 },
+        "source": "db",
+        "problem": null,
+        "updated_at": "2026-12-15T14:32:10.512Z",
+        "updated_by": "dashboard",
+        "limits": {
+          "jumpPct": { "min": 0, "max": 100, "integer": false, "min_exclusive": true },
+          "dropPct": { "min": 0, "max": 100, "integer": false, "min_exclusive": true },
+          "peerDeviationPct": { "min": 0, "max": 100, "integer": false, "min_exclusive": true },
+          "minPeers": { "min": 1, "max": 10, "integer": true, "min_exclusive": false }
+        }
+      }
+    }
+  },
+  "meta": { "ts": "2026-12-15T14:32:10.600Z" }
+}

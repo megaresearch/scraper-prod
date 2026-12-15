@@ -86,7 +86,15 @@ async function main(): Promise<void> {
     try {
       const result = await ingestUrl(url, { skipScrapeIfExists: !rescrape, mappingSource: 'manual_url' });
 
-      if (result.alreadyExisted && !rescrape) {
+      if (result.mappingWarning) {
+        // The product is already mapped at this chain under another URL:
+        // nothing was created or scraped.
+        counts.skipped++;
+        log.warn(
+          { url, existing: result.mappingWarning.existing },
+          'product already has an active web mapping at this chain, skipped',
+        );
+      } else if (result.alreadyExisted && !rescrape) {
         counts.skipped++;
         log.info(
           { url, externalId: result.externalId },

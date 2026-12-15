@@ -23,6 +23,7 @@ import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
 import { lookupCatalog } from '../shared/catalog.js';
 import type { TaxonomyEntry } from '../shared/taxonomy.js';
+import { normalizeProductLabels } from '../shared/productLabels.js';
 
 export interface BindEanResult {
   supermarketProductId: string;
@@ -39,7 +40,7 @@ export interface BindEanResult {
 
 /** Taxonomy columns we mirror onto the master row (client's source of truth). */
 function taxonomyPatch(tax: TaxonomyEntry): Record<string, unknown> {
-  return {
+  return normalizeProductLabels({
     category: tax.category || null,
     subcategory: tax.subcategory || null,
     manufacturer: tax.manufacturer || null,
@@ -47,7 +48,7 @@ function taxonomyPatch(tax: TaxonomyEntry): Record<string, unknown> {
     format: tax.format || null,
     variety: tax.variety || null,
     description_forms: tax.descriptionForms || null,
-  };
+  });
 }
 
 /**

@@ -20,6 +20,17 @@ export function emptyOriginCounts(): Record<MappingOrigin, number> {
   return { ...EMPTY };
 }
 
+/**
+ * True for a web mapping (scraped or pasted URL), false for the synthetic
+ * in-store and flyer ones. A product has at most one ACTIVE web mapping per
+ * chain; in-store and flyer mappings live beside it (decision 4 of the
+ * December 2026 client report). Same test as the unique index on
+ * supermarket_products: by external_id prefix only.
+ */
+export function isWebMapping(externalId: string): boolean {
+  return !externalId.startsWith('instore-') && !externalId.startsWith('revista-');
+}
+
 export function classifyMappingOrigin(row: {
   externalId: string;
   metadata: unknown;

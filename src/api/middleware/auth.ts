@@ -17,6 +17,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { db } from '../../shared/db.js';
 import { logger } from '../../shared/logger.js';
 import { ApiError } from '../lib/apiError.js';
+import { CLIENT_PRICING_PATH } from '../lib/clientPricing.js';
 
 interface CachedKey {
   id: string;
@@ -30,12 +31,19 @@ interface CachedKey {
 const CACHE_TTL_MS = 60_000;
 const cache = new Map<string, CachedKey>();
 
+/** One exact route a scope may reach: this method on this path, any query string. */
+interface ScopeRoute {
+  method: string;
+  path: string;
+}
+
 /**
- * Maps a key scope to the URL prefix it's allowed to reach. A scoped key is
- * rejected on any path outside its allowed prefix(es); an unscoped key (full
- * access) is unaffected. Keep this in sync when adding new scoped route groups.
+ * Maps a key scope to what it's allowed to reach: a URL prefix (every method on
+ * every path under it) or a single exact route. A scoped key is rejected on
+ * anything outside its scope(s); an unscoped key (full access) is unaffected.
+ * Keep this in sync when adding new scoped route groups.
  */
-const SCOPE_PREFIXES: Record<string, string> = {
+const SCOPE_PREFIXES: Record<string, string | ScopeRoute> = {
   'in-store': '/v1/in-store',
   // Bank/card promotions dashboard. NB: mapping the prefix only restricts a
   // *scoped* key to it — full-access keys still reach /v1/promos/* via
@@ -43,7 +51,20 @@ const SCOPE_PREFIXES: Record<string, string> = {
   // requirePromosScope guard so the existing (full-access) client key is
   // rejected. See src/api/routes/promos.ts and docs/BANK_PROMOS.md.
   'promos': '/v1/promos',
+  // The pricing client's key: it reads its data and nothing else. Only GET on
+  // exactly /v1/data/pricing, the one route its guide documents
+  // (docs/API_PRICING_CLIENTE.md). Not /v1/data/export nor any other
+  // /v1/data route, and no other method on /pricing.
+  'client-pricing': { method: 'GET', path: CLIENT_PRICING_PATH },
 };
+
+/** True when `scope` lets a request with this method reach this path (no query string). */
+function scopeAllows(scope: string, method: string, path: string): boolean {
+  const rule = SCOPE_PREFIXES[scope];
+  if (rule == null) return false;
+  if (typeof rule === 'string') return path.startsWith(rule);
+  return method === rule.method && path === rule.path;
+}
 
 function hashKey(plaintext: string): string {
   return createHash('sha256').update(plaintext).digest('hex');
@@ -123,10 +144,10 @@ export async function requireApiKey(
  * Route-scope guard. Mount right after {@link requireApiKey} on `/v1`.
  *
  * Full-access keys (`scopes` null/empty) pass through untouched. A scoped key
- * may only reach paths under a prefix mapped to one of its scopes — every other
- * `/v1` route returns 403. This lets us embed a narrowly-scoped key in the
- * public in-store mobile app: if it leaks, it can only submit in-store prices,
- * never touch the rest of the API.
+ * may only reach what one of its scopes maps to (a path prefix, or one exact
+ * route) — every other `/v1` request returns 403. This lets us embed a
+ * narrowly-scoped key in the public in-store mobile app: if it leaks, it can
+ * only submit in-store prices, never touch the rest of the API.
  */
 export function enforceScopes(
   req: Request,
@@ -139,10 +160,7 @@ export function enforceScopes(
     return;
   }
   const path = req.originalUrl.split('?')[0] ?? '';
-  const allowed = scopes.some((scope) => {
-    const prefix = SCOPE_PREFIXES[scope];
-    return prefix != null && path.startsWith(prefix);
-  });
+  const allowed = scopes.some((scope) => scopeAllows(scope, req.method, path));
   if (!allowed) {
     next(
       new ApiError(

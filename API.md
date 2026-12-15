@@ -79,6 +79,16 @@ X-API-Key: 693385619c033a55f022b6932b30b709db1b0c7388e57cc3a09ec1c6da73cbd6
 
 Keys are issued out-of-band by the API operator. Each consumer (e.g., frontend, internal tool, partner) gets its own key. Keys are not OAuth tokens — they don't expire and don't refresh. Rotate them by issuing a new one and disabling the old one.
 
+### Scoped keys
+
+A key without scopes has full access. A key created with `--scope=<scope>` (`npm run apikey:create -- <name> --scope=<scope>`, repeatable) reaches only what its scopes allow and gets `403 FORBIDDEN` everywhere else. The scopes live in `api_keys.scopes` and their rules in `SCOPE_PREFIXES` (`src/api/middleware/auth.ts`); the create script rejects any other name.
+
+| Scope | Reaches | Used by |
+|---|---|---|
+| `in-store` | Every method under `/v1/in-store/*` (the review endpoints there still require a full-access key) | The in-store app (`instore-app` key) |
+| `promos` | Every method under `/v1/promos/*` — and `/v1/promos/*` rejects keys without it | The promotions dashboard (`promos-dashboard` key) |
+| `client-pricing` | Only `GET /v1/data/pricing`, with any query string. Not `/v1/data/export` nor any other route, and no other method on `/pricing` | The pricing client's integration (`docs/API_PRICING_CLIENTE.md`) |
+
 If a request lacks a valid key:
 
 ```json
@@ -346,6 +356,18 @@ export interface IngestResult {
   already_existed: boolean;              // true => idempotent re-add
   scrape: { status: 'success' | 'failed' | 'retry_scheduled' } | null;
   catalog_warning: CatalogWarning | null; // null => product has a catalog EAN (labels will fill)
+  mapping_warning: MappingWarning | null; // null => the URL is (or already was) this product's mapping
+}
+
+export interface MappingWarning {
+  code: 'duplicate_web_mapping';
+  message: string;
+  existing: {                            // the active web mapping that stays (also the ids above)
+    supermarket_product_id: string;
+    external_id: string;
+    external_url: string | null;
+  };
+  attempted: { external_id: string; external_url: string }; // what was NOT mapped
 }
 
 export interface CatalogWarning {
@@ -646,7 +668,8 @@ The endpoint is **idempotent**: re-posting an already-imported URL returns `alre
     "external_id": "00012345-00012345-200",
     "already_existed": false,
     "scrape": null,
-    "catalog_warning": null
+    "catalog_warning": null,
+    "mapping_warning": null
   },
   "meta": { "ts": "..." }
 }
@@ -664,6 +687,24 @@ When `scrape_immediately: true`, the `scrape` field is an object like `{ "status
   "suggestions": [
     { "ean": "7793253003791", "score": 0.857, "confidence": "high", "description": "LAVANDINAS GEL AYUDÍN 700 ORIGINAL" }
   ]
+}
+```
+
+`mapping_warning` is set when the product (same master, matched by EAN) **already has an active web mapping at that chain** under another URL or SKU. A product has at most one active web mapping per chain, so no second mapping is created: the response is a `200` with `already_existed: true`, the ids describe the existing mapping, `scrape` is `null` even with `scrape_immediately: true`, and `mapping_warning` carries both URLs so the UI can show which one is kept. In-store (`instore-…`) and flyer (`revista-…`) mappings do not count. A paused web mapping does not block a new one. Example:
+
+```json
+"mapping_warning": {
+  "code": "duplicate_web_mapping",
+  "message": "This product already has an active web mapping at coto (https://www.cotodigital.com.ar/.../R-00012345-00012345-200); no second mapping was created.",
+  "existing": {
+    "supermarket_product_id": "8e9bcc71-...",
+    "external_id": "00012345-00012345-200",
+    "external_url": "https://www.cotodigital.com.ar/.../R-00012345-00012345-200"
+  },
+  "attempted": {
+    "external_id": "00067890-00067890-200",
+    "external_url": "https://www.cotodigital.com.ar/.../R-00067890-00067890-200"
+  }
 }
 ```
 
@@ -718,7 +759,8 @@ URLs are **deduped** within the request and processed **sequentially** so we res
         "external_id": "...",
         "already_existed": false,
         "scrape": null,
-        "catalog_warning": null
+        "catalog_warning": null,
+        "mapping_warning": null
       }
     ],
     "failures": [
@@ -729,7 +771,7 @@ URLs are **deduped** within the request and processed **sequentially** so we res
 }
 ```
 
-`results` contains every URL that *registered successfully* (whether new or already existed), each with its own `catalog_warning` (same meaning as on the single-URL endpoint). `failures` holds the rejects with the underlying error message.
+`results` contains every URL that *registered successfully* (whether new or already existed), each with its own `catalog_warning` and `mapping_warning` (same meaning as on the single-URL endpoint). A URL with a `mapping_warning` counts as `skipped`: nothing new was mapped. `failures` holds the rejects with the underlying error message.
 
 #### Errors
 
@@ -1009,7 +1051,7 @@ Runtime-editable supplement to the built-in EAN catalog. Full shapes:
 **`docs/PRODUCT_MANAGEMENT_API.md`**.
 
 - `GET /v1/catalog/eans?source=all|extra|builtin&search=&category=` — list the catalog. `source=extra` (default) keeps the original raw-rows contract; `builtin`/`all` return the normalized union view (each entry tagged `builtin` + `created_at`, plus `{ total, builtin, extra }` counts in `meta`). Powers the EAN picker / Catálogo browse.
-- `POST /v1/catalog/eans` — add a new official EAN (`{ ean, descriptionForms, ... , auto_discover? }`). With `auto_discover: true`, returns a `discovery` job handle.
+- `POST /v1/catalog/eans` — add a new official EAN (`{ ean, descriptionForms, ... , auto_discover? }`). With `auto_discover: true`, returns a `discovery` job handle. `brand` and `category` are stored spelled as the base listing does (see "Brand and category spelling" in `docs/PRODUCT_MANAGEMENT.md`), and the response returns them that way.
 - `DELETE /v1/catalog/eans/:ean` — remove a runtime-added EAN (built-in EANs are immutable).
 
 ---
@@ -1090,6 +1132,13 @@ Poll a job: `{ jobId, scope, status, progress, chains, results, failedReason }` 
 `status ∈ queued|running|completed|failed`. `?summary=1` returns `results: []`
 and keeps `chains` for sweeps. If Redis has already dropped the job, the
 persisted summary is returned with `results: []`.
+
+A result with `result: "existed"` may carry `mappingWarning`: the URL found
+belongs to a product that already has an active web mapping at that chain under
+another URL, so no second mapping was created. Same content as `mapping_warning`
+on `POST /v1/products`, in camelCase (`existing.supermarketProductId`,
+`existing.externalId`, `existing.externalUrl`, `attempted.externalId`,
+`attempted.externalUrl`).
 
 > `GET /v1/data/coverage` (detail mode) now also returns a `paused` count and a
 > per-product `active` flag. See `docs/COVERAGE_API_GUIDE.md`.

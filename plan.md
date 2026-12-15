@@ -98,6 +98,9 @@ supermarket_products (
   metadata            jsonb       -- per-mapping config
   created_at          timestamptz
   UNIQUE (supermarket_id, external_id)
+  -- partial UNIQUE (supermarket_id, product_id) WHERE is_active and external_id
+  -- is not 'instore-%' / 'revista-%': one active web mapping per product and
+  -- chain. Ingest and discovery check first and warn (src/ingest/webMapping.ts)
 )
 
 -- The core data table — one row per product per scrape
@@ -163,6 +166,10 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- check to days with two or more snapshots, so the view stays fast when the
 -- API filters by date or by ID.
 -- Rollbacks of new migrations live in migrations/rollback/.
+-- raw_data.unparsed_offer = {kind, detail}: La Reina (kind 'la-reina-oferta-det')
+-- or La Genovesa ('la-genovesa-promo-type') showed an offer the adapter doesn't
+-- price yet (ScrapeResult.unparsedOffer). A mark for monitoring, never a price;
+-- see docs/CADENAS.md.
 
 -- Client Price List target prices (migration 012). The client sends a periodic
 -- xlsx ("Lista de Precios") with a target price (EDP) per EAN per commercial
@@ -255,9 +262,11 @@ api_keys (
   is_active       bool
   rate_limit      int        -- requests per minute
   scopes          text[]     -- migration 009. NULL/empty = full access; else the
-                             -- key is restricted to matching route prefixes
-                             -- (e.g. {'in-store'} → only /v1/in-store/*). Used for
-                             -- the key embedded in the public in-store mobile app.
+                             -- key is restricted to what its scopes map to in
+                             -- SCOPE_PREFIXES: a route prefix ({'in-store'} → only
+                             -- /v1/in-store/*, {'promos'} → only /v1/promos/*) or
+                             -- one exact route ({'client-pricing'} → only
+                             -- GET /v1/data/pricing). See API.md "Scoped keys".
   created_at      timestamptz
   last_used_at    timestamptz
 )

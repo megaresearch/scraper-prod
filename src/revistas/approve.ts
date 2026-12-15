@@ -23,6 +23,7 @@ import { lookupCatalog } from '../shared/catalog.js';
 import { loadLastKnownRegular } from '../shared/regularHistory.js';
 import { decideFlyerRegular } from '../shared/regularPolicy.js';
 import type { TaxonomyEntry } from '../shared/taxonomy.js';
+import { normalizeProductLabels } from '../shared/productLabels.js';
 import { ensureMasterProductForEan } from '../instore/resolve.js';
 import { deleteMagazineImages } from './storage.js';
 import {
@@ -43,7 +44,7 @@ export function revistaExternalId(productId: string): string {
 
 /** Taxonomy columns mirrored onto `products` for the client export. */
 function taxonomyPatch(tax: TaxonomyEntry): Record<string, unknown> {
-  return {
+  return normalizeProductLabels({
     category: tax.category || null,
     subcategory: tax.subcategory || null,
     manufacturer: tax.manufacturer || null,
@@ -51,7 +52,7 @@ function taxonomyPatch(tax: TaxonomyEntry): Record<string, unknown> {
     format: tax.format || null,
     variety: tax.variety || null,
     description_forms: tax.descriptionForms || null,
-  };
+  });
 }
 
 /**

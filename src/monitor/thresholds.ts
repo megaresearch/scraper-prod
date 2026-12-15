@@ -46,6 +46,15 @@ export interface MonitorThresholds {
     checkSize: boolean;
     /** Sizes within this % of the listado's count as the same. (chosen) */
     sizeTolerancePct: number;
+    /**
+     * A chain is marked only when at least this share of the other chains
+     * that sell the EAN agree with the listado. When most chains write it
+     * otherwise (every chain sells the Vim basket as 35 g and the listado says
+     * 27.5 g; the Cencosud chains spell "Moritmer"), it is the listado or a
+     * shared catalog, not a wrong product. With no other chain, the listado
+     * decides. (chosen)
+     */
+    minPeerAgreement: number;
   };
 }
 
@@ -66,5 +75,6 @@ export const MONITOR_THRESHOLDS: MonitorThresholds = {
     checkBrand: true,
     checkSize: true,
     sizeTolerancePct: 3,
+    minPeerAgreement: 0.5,
   },
 };

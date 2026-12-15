@@ -30,6 +30,7 @@ import {
   parseFormatSize,
   parseNameSizes,
   sizeMatches,
+  type Size,
 } from './match.js';
 import { MONITOR_THRESHOLDS, type MonitorThresholds } from './thresholds.js';
 import type {
@@ -579,41 +580,95 @@ const nameMismatch: MonitorRule = {
   },
   evaluate(input, ctx) {
     const t = ctx.thresholds.nameMismatch;
-    return perProduct('name_mismatch', input.rows, ctx, (row) => {
+    const verdicts = new Map<number, NameVerdict>();
+    const byEan = new Map<string, ClientRow[]>();
+    for (const row of input.rows) {
       const entry = input.catalog.get(row.ean);
-      if (!entry || !row.siteName) return null;
+      if (!entry || !row.siteName) continue;
+      verdicts.set(row.id, judgeName(row, entry, t));
+      const list = byEan.get(row.ean) ?? [];
+      list.push(row);
+      byEan.set(row.ean, list);
+    }
+    // Share of the other chains whose name agrees with the listado, per aspect.
+    const peerAgreement = (row: ClientRow, aspect: 'brandOk' | 'sizeOk'): number | null => {
+      const byChain = new Map<string, boolean>();
+      for (const other of byEan.get(row.ean) ?? []) {
+        if (other.supermarketId === row.supermarketId) continue;
+        const ok = verdicts.get(other.id)?.[aspect];
+        if (ok == null) continue;
+        byChain.set(other.supermarketId, (byChain.get(other.supermarketId) ?? false) || ok);
+      }
+      if (byChain.size === 0) return null;
+      return [...byChain.values()].filter(Boolean).length / byChain.size;
+    };
+    const peersAgree = (row: ClientRow, aspect: 'brandOk' | 'sizeOk') => {
+      const share = peerAgreement(row, aspect);
+      return share === null || share >= t.minPeerAgreement;
+    };
+
+    return perProduct('name_mismatch', input.rows, ctx, (row) => {
+      const v = verdicts.get(row.id);
+      if (!v) return null;
+      const entry = input.catalog.get(row.ean)!;
       const problems: string[] = [];
       const values: Record<string, unknown> = {
         name: row.siteName,
         listado_brand: entry.brand || null,
         listado_format: entry.format || null,
       };
-      if (t.checkBrand && entry.brand && !nameHasBrand(row.siteName, entry.brand)) {
+      if (v.brandOk === false && peersAgree(row, 'brandOk')) {
         problems.push(`no dice la marca ${entry.brand}`);
         values.brand_missing = true;
       }
-      const listadoSize = t.checkSize ? parseFormatSize(entry.format) : null;
-      if (listadoSize) {
-        const sizes = parseNameSizes(row.siteName);
-        if (sizeMatches(listadoSize, sizes, t.sizeTolerancePct) === false) {
-          const comparable = sizes.filter(
-            (s) => listadoSize.unit === null || s.unit === null || s.unit === listadoSize.unit,
-          );
-          problems.push(
-            `dice ${comparable.map(formatSize).join(' / ')} y el listado ${formatSize(listadoSize)}`,
-          );
-          values.size_mismatch = true;
-          values.name_sizes = comparable.map(formatSize);
-        }
+      if (v.sizeOk === false && v.listadoSize && peersAgree(row, 'sizeOk')) {
+        problems.push(`dice ${v.nameSizes.map(formatSize).join(' / ')} y el listado ${formatSize(v.listadoSize)}`);
+        values.size_mismatch = true;
+        values.name_sizes = v.nameSizes.map(formatSize);
       }
       if (problems.length === 0) return null;
       return {
-        reason: `El nombre en la cadena (${quote(row.siteName)}) ${problems.join(', y ')}.`,
+        reason: `El nombre en la cadena (${quote(row.siteName!)}) ${problems.join(', y ')}.`,
         values,
       };
     });
   },
 };
+
+interface NameVerdict {
+  /** Null: nothing to judge (no brand in the listado, or a flyer name). */
+  brandOk: boolean | null;
+  sizeOk: boolean | null;
+  listadoSize: Size | null;
+  /** The name's sizes in the listado's unit. */
+  nameSizes: Size[];
+}
+
+/**
+ * Flyer names come from the AI reading of a page whose brand is often a
+ * heading ("Común, caja 15 bot. 1 lt." under ODEX): the brand is not judged
+ * there, only the size.
+ */
+const FLYER_SOURCES = new Set(['revista', 'revista-carry-forward']);
+
+function judgeName(
+  row: ClientRow,
+  entry: { brand: string; format: string },
+  t: MonitorThresholds['nameMismatch'],
+): NameVerdict {
+  const name = row.siteName ?? '';
+  const flyer = row.raw?.source ? FLYER_SOURCES.has(row.raw.source) : false;
+  const brandOk = t.checkBrand && entry.brand && !flyer ? nameHasBrand(name, entry.brand) : null;
+  const listadoSize = t.checkSize ? parseFormatSize(entry.format) : null;
+  let sizeOk: boolean | null = null;
+  let nameSizes: Size[] = [];
+  if (listadoSize) {
+    const sizes = parseNameSizes(name);
+    sizeOk = sizeMatches(listadoSize, sizes, t.sizeTolerancePct);
+    nameSizes = sizes.filter((s) => s.unit === listadoSize.unit);
+  }
+  return { brandOk, sizeOk, listadoSize, nameSizes };
+}
 
 /** Spelling the listado uses for each normalized brand / category, when it uses exactly one. */
 function listadoSpellings(

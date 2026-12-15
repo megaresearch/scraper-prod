@@ -130,6 +130,9 @@ describe('match helpers', () => {
     expect(parseNameSizes('Repuesto 220 cc.')).toEqual([{ value: 220, unit: 'ml' }]);
     expect(parseNameSizes('Limpiador 1.8 lts')).toEqual([{ value: 1800, unit: 'ml' }]);
     expect(parseNameSizes('3 lavandinas')).toEqual([]);
+    // A dot before three digits in ml or g is a thousands separator.
+    expect(parseNameSizes('LAVANDINA GEL 1.500ml.')).toEqual([{ value: 1500, unit: 'ml' }]);
+    expect(parseNameSizes('Limpiador 1.800 cc')).toEqual([{ value: 1800, unit: 'ml' }]);
   });
 
   it('compares sizes with a tolerance and brands without accents or spaces', () => {
@@ -140,6 +143,18 @@ describe('match helpers', () => {
     expect(nameHasBrand('Limpiador Mr. Músculo', 'MR MUSCULO')).toBe(true);
     expect(nameHasBrand('Esponja Aro', 'ARO - M&K')).toBe(true);
     expect(nameHasBrand('Aromatizador Harpers lavanda', 'ODEX')).toBe(false);
+  });
+
+  it('forgives one typo in a long brand, and reads a brand of several words by its first', () => {
+    expect(nameHasBrand('Esponja Moritmer Cuidadosa', 'MORTIMER')).toBe(true);
+    expect(nameHasBrand('LIMPIADOR AYUIN ANTIHONGOS', 'AYUDÍN')).toBe(true);
+    expect(nameHasBrand('Destapacañerías Líquido 1 Lts Plomero', 'PLOMERO LIQUIDO')).toBe(true);
+    expect(nameHasBrand('Lavandina Odin 1 L', 'ODEX')).toBe(false);
+  });
+
+  it('never fails a bare listado number: it can be cc, grams or units', () => {
+    expect(sizeMatches({ value: 360, unit: null }, [{ value: 260, unit: 'g' }], 3)).toBeNull();
+    expect(sizeMatches({ value: 450, unit: null }, [{ value: 450, unit: 'ml' }], 3)).toBe(true);
   });
 });
 
@@ -264,6 +279,38 @@ describe('Nombre que no coincide', () => {
     const { findings } = run('name_mismatch', data);
     expect(findings.map((f) => `${f.supermarketId}|${f.ean}`)).toEqual([`carrefour|${EAN_AYUDIN}`]);
     expect(findings[0]!.values.brand_missing).toBeUndefined();
+  });
+
+  it('leaves alone what most chains write the same way: the listado is the odd one', () => {
+    const data = input({
+      rows: [
+        // Every chain sells the basket as 35 g; the listado says 27.5 g.
+        row({ supermarketId: 'coto', ean: EAN_POETT, siteName: 'Canasta inodoro Poett 35 g' }),
+        row({ supermarketId: 'carrefour', ean: EAN_POETT, siteName: 'Canasta Poett x 35 grs' }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_POETT, siteName: 'Canasta Poett 35g' }),
+        // Odex is "Odex 1 L" in two chains: Maxiconsumo's refill is the odd one.
+        row({ supermarketId: 'coto', ean: EAN_ODEX, siteName: 'Lavandina Odex 1 L' }),
+        row({ supermarketId: 'carrefour', ean: EAN_ODEX, siteName: 'Lavandina ODEX x 1 lt' }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_ODEX, siteName: 'Aromatizador Harpers repuesto 220 cc.' }),
+      ],
+    });
+    const { findings } = run('name_mismatch', data);
+    expect(findings.map((f) => `${f.supermarketId}|${f.ean}`)).toEqual([`maxiconsumo|${EAN_ODEX}`]);
+  });
+
+  it('does not judge the brand of a flyer name, which often lacks it', () => {
+    const data = input({
+      rows: [
+        row({ supermarketId: 'coto', ean: EAN_ODEX, siteName: 'Lavandina Odex 1 L' }),
+        row({
+          supermarketId: 'maxiconsumo',
+          ean: EAN_ODEX,
+          siteName: 'Común, caja 15 bot. 1 lt.',
+          raw: { supermarketProductId: 'm', runId: null, source: 'revista', regularFromHistory: null, regularMissing: false },
+        }),
+      ],
+    });
+    expect(run('name_mismatch', data).findings).toEqual([]);
   });
 });
 

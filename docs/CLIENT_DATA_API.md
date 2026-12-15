@@ -39,7 +39,7 @@ Returns rows from `client_base`, newest first, paginated.
 | `limit` | `100` | Rows per page (max 1000) |
 | `from` | — | Start date (inclusive), `YYYY-MM-DD`, on `Fecha_Relevamiento` |
 | `to` | — | End date (inclusive) |
-| `supermarket` | — | Comma-separated chains, e.g. `coto,carrefour` |
+| `supermarket` | — | Comma-separated chains, each a chain id (`maxi-carrefour`) or its `Cadena` label (`MAXI CARREFOUR`), any case, e.g. `coto,carrefour`. An unknown value matches no row |
 | `canal` | — | Channel filter, e.g. `SPM NACIONAL` |
 | `ean` | — | Single EAN |
 
@@ -76,7 +76,7 @@ returns just today's data** (Argentina time) — the simplest "daily data" pull.
 | `format` | `xlsx` | `xlsx` (real Excel workbook) or `csv` (UTF-8 with BOM) |
 | `date` | today | Single day shorthand (sets `from = to = date`) |
 | `from` / `to` | — | Explicit date range (overridden by `date`) |
-| `supermarket` | — | Comma-separated chains |
+| `supermarket` | — | Comma-separated chains, chain id or `Cadena` label (same as `/pricing`) |
 | `canal` | — | Channel filter |
 | `ean` | — | Single EAN |
 | `preview` | `false` | **Operator-only.** `true`/`1` includes not-yet-approved (`pending_review`) days so you can check today's data before publishing. Adds a `_preview` filename suffix. The client JSON feed (`/pricing`) ignores this. |

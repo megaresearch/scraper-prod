@@ -1,13 +1,14 @@
 /**
  * Alert routes.
  *
- *   GET   /v1/alerts             list with severity/status/supermarket filters
+ *   GET   /v1/alerts             list with status/severity/supermarket/type filters
  *   PATCH /v1/alerts/:id         transition status (acknowledge/resolve)
  */
 
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { db } from '../../shared/db.js';
+import { ALERT_TYPES } from '../../alerts/types.js';
 import { ApiError } from '../lib/apiError.js';
 import { paginated, success } from '../lib/envelope.js';
 import { parseBody, parseQuery, PaginationQuery } from '../lib/parseQuery.js';
@@ -25,6 +26,14 @@ const ListQuery = PaginationQuery.extend({
   status: z.enum(['open', 'acknowledged', 'resolved']).optional(),
   severity: z.enum(['info', 'warning', 'critical']).optional(),
   supermarket: z.string().trim().min(1).optional(),
+  /** One type or a comma list, e.g. `data_quality,price_anomaly` (the monitoring). */
+  type: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((s) => [...new Set(s.split(',').map((t) => t.trim()).filter(Boolean))])
+    .pipe(z.array(z.enum(ALERT_TYPES)).min(1))
+    .optional(),
 });
 
 alertsRouter.get('/', async (req: Request, res: Response) => {
@@ -42,6 +51,7 @@ alertsRouter.get('/', async (req: Request, res: Response) => {
   if (q.status) query = query.eq('status', q.status);
   if (q.severity) query = query.eq('severity', q.severity);
   if (q.supermarket) query = query.eq('supermarket_id', q.supermarket);
+  if (q.type) query = query.in('type', q.type);
 
   const { data, error, count } = await query;
   if (error) throw error;

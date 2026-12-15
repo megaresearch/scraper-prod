@@ -1026,6 +1026,7 @@ Manage a single product-at-a-supermarket. Full shapes + UI workflows:
 Body may set `is_active` and/or `ean` (at least one required):
 - `{ "is_active": false }` — pause scraping (reversible; price history kept). `true` resumes.
 - `{ "ean": "7791234567890" }` — **bind an EAN**: re-points the mapping to the canonical master for that EAN, fills general columns from the catalog taxonomy, and drops the orphan blank master. Price history preserved. Response includes an `ean_binding` summary. Use to heal EAN-less products (blank `Categoria`/`Marca`/`EAN` in the export).
+- **409 `duplicate_web_mapping`**: once migration 042 is applied, a product has at most one active web mapping per chain. Resuming a web mapping while another one of the product is active at that chain, or binding an active web mapping to an EAN whose product already has one there, answers 409 (the details name the active mapping when known). Pause one of the two first. In-store and flyer mappings are not counted.
 
 ### `GET /v1/products/missing-ean`
 

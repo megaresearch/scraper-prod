@@ -165,6 +165,10 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- price. snapshot_day_counts (kept by triggers, counts only go up) limits the
 -- check to days with two or more snapshots, so the view stays fast when the
 -- API filters by date or by ID.
+-- Migration 042: at most one active web mapping per product and chain
+-- (uq_supermarket_products_one_active_web; in-store and flyer mappings not
+-- counted). Applied after the repeated mappings are cleaned up; it refuses to
+-- run while any remain. Writers warn instead (src/ingest/webMapping.ts).
 -- Rollbacks of new migrations live in migrations/rollback/.
 -- raw_data.unparsed_offer = {kind, detail}: La Reina (kind 'la-reina-oferta-det')
 -- or La Genovesa ('la-genovesa-promo-type') showed an offer the adapter doesn't

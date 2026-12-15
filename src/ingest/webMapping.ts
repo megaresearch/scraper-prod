@@ -59,17 +59,24 @@ export async function findActiveWebMapping(
     : null;
 }
 
+/** The unique partial index of migration 042. */
+export const ONE_ACTIVE_WEB_MAPPING_INDEX = 'uq_supermarket_products_one_active_web';
+
 /**
- * True when a write failed on the one-web-mapping index: a unique violation
- * (23505) on (supermarket_id, product_id). The older UNIQUE (supermarket_id,
- * external_id) also raises 23505, but names other columns.
+ * True when a write failed on the one-web-mapping index (migration 042): a
+ * unique violation (23505) that names the index, or the (supermarket_id,
+ * product_id) key. The older UNIQUE (supermarket_id, external_id) also raises
+ * 23505, but names neither.
  */
 export function isDuplicateWebMappingError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: unknown; details?: unknown; message?: unknown };
   if (e.code !== '23505') return false;
   const text = `${typeof e.details === 'string' ? e.details : ''} ${typeof e.message === 'string' ? e.message : ''}`;
-  return /\((?:supermarket_id, product_id|product_id, supermarket_id)\)/.test(text);
+  return (
+    text.includes(ONE_ACTIVE_WEB_MAPPING_INDEX) ||
+    /\((?:supermarket_id, product_id|product_id, supermarket_id)\)/.test(text)
+  );
 }
 
 export function duplicateWebMappingWarning(

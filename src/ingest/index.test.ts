@@ -292,6 +292,12 @@ describe('isDuplicateWebMappingError', () => {
     expect(
       isDuplicateWebMappingError({ code: '23505', details: 'Key (supermarket_id, external_id)=(a, x) already exists.' }),
     ).toBe(false);
+    expect(
+      isDuplicateWebMappingError({
+        code: '23505',
+        message: 'duplicate key value violates unique constraint "uq_supermarket_products_one_active_web"',
+      }),
+    ).toBe(true);
     expect(isDuplicateWebMappingError({ code: '23503', details: 'Key (supermarket_id, product_id)' })).toBe(false);
     expect(isDuplicateWebMappingError(new Error('boom'))).toBe(false);
     expect(isDuplicateWebMappingError(null)).toBe(false);

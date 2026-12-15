@@ -5,9 +5,11 @@
  * ("2do al 70%"). Only two columns are exported, so on Tuesdays and Fridays
  * the product promo was dropped and the card's 15% was written as the offer
  * price. The teasers are still in raw_data. This rewrites promotion text and
- * offer columns only: the product promo goes to promotion_1, one payment
- * promo to promotion_2, and a card never becomes offer_price. Price, stock
- * and raw_data stay as scraped.
+ * offer columns only, with today's slot rule (src/adapters/promoOrder.ts):
+ * product promos first, a card or loyalty ("Mi Crf") promo only in
+ * promotion_2, promotion_1 empty when there is no product promo, and a card
+ * or loyalty promo never becomes offer_price. Price, stock and raw_data stay
+ * as scraped.
  *
  *   npx tsx --env-file=.env scripts/backfill-carrefour-promos.ts [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
  */

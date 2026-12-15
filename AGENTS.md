@@ -103,7 +103,8 @@ scraper/
     │   ├── db.ts                      ← Supabase client
     │   ├── queue.ts                   ← BullMQ + Redis
     │   ├── sentry.ts                  ← error tracking
-    │   └── errors.ts                  ← ScrapeError + ErrorType
+    │   ├── errors.ts                  ← ScrapeError + ErrorType
+    │   └── priceRules.ts              ← price rules over a daily series (jumps, drops without offer, inferred regular…), pure; used by price history and monitoring
     ├── alerts/                        ← see docs/INCIDENTES.md
     │   ├── notify.ts                  ← Telegram bot sender
     │   ├── createAlert.ts             ← DB insert + optional Telegram
@@ -168,6 +169,7 @@ scraper/
             ├── data.ts                ← pricing/export/coverage + /discover (async EAN discovery)
             ├── snapshots.ts           ← raw feed with filters
             ├── runs.ts                ← list, detail with breakdown
+            ├── priceHistory.ts        ← GET /v1/price-history: daily series as the client receives it, with the price rules marked (panel)
             ├── alerts.ts              ← list, PATCH (ack/resolve)
             ├── revistas.ts            ← magazine review UI (/v1/revistas/*)
             └── inStore.ts             ← in-store price entry (/v1/in-store/*): supermarkets, lookup, visits, photos, entries (create/edit), review (full-access: pending, export, outliers, approve)

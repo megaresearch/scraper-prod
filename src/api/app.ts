@@ -28,6 +28,7 @@ import { catalogRouter } from './routes/catalog.js';
 import { revistasRouter } from './routes/revistas.js';
 import { inStoreRouter } from './routes/inStore.js';
 import { promosRouter } from './routes/promos.js';
+import { priceHistoryRouter } from './routes/priceHistory.js';
 import { telegramRouter } from './routes/telegram.js';
 
 export function buildApp(): Express {
@@ -77,6 +78,8 @@ export function buildApp(): Express {
   app.use('/v1/catalog', catalogRouter);
   app.use('/v1/revistas', revistasRouter);
   app.use('/v1/in-store', inStoreRouter);
+  // Price history with the price rules marked (#7). Panel-only.
+  app.use('/v1/price-history', priceHistoryRouter);
   // Bank/card promotions — isolated module, promos-scoped keys only. See
   // src/api/routes/promos.ts and docs/BANK_PROMOS.md.
   app.use('/v1/promos', promosRouter);

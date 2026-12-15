@@ -12,7 +12,7 @@ import type { ScrapeResult } from '../adapters/types.js';
 import type { ClassifiedError } from './classifyError.js';
 import { flattenPromotions } from './promotions.js';
 import { loadLastKnownRegular } from '../shared/regularHistory.js';
-import { WEB_REGULAR_POLICIES, decideWebRegular } from '../shared/regularPolicy.js';
+import { WEB_REGULAR_POLICIES, decideWebRegular, pageUnread } from '../shared/regularPolicy.js';
 
 // =============================================================================
 // Types matching DB rows we read
@@ -170,7 +170,8 @@ export async function recordJobSuccess(
   let listPrice = result.listPrice;
   const regularMarks: Record<string, unknown> = {};
   const policy = args.supermarketId ? WEB_REGULAR_POLICIES[args.supermarketId] : undefined;
-  if (policy && !outOfStock && args.productId && args.supermarketId) {
+  const unread = pageUnread(result.rawData as Record<string, unknown> | undefined);
+  if (policy && (!policy.onlyWhenPageUnread || unread) && !outOfStock && args.productId && args.supermarketId) {
     try {
       const history = await loadLastKnownRegular({
         productId: args.productId,
@@ -182,6 +183,7 @@ export async function recordJobSuccess(
         promotions: result.promotions,
         policy,
         history,
+        pageUnread: unread,
       });
       if (decision.kind === 'from_history') {
         listPrice = decision.listPrice;

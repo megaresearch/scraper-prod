@@ -28,8 +28,12 @@ export interface RegularFromHistoryMark {
   regular: number;
   snapshot_id: number;
   scraped_at: string;
-  /** Why the price was taken as an offer. */
-  reason: 'flyer_single_price' | 'offer_badge' | 'drop_without_struck';
+  /**
+   * Why the price was taken as an offer. `page_unread`: the page with the
+   * struck price could not be read (Super Mami), and the price that came
+   * without it was below the last regular.
+   */
+  reason: 'flyer_single_price' | 'offer_badge' | 'drop_without_struck' | 'page_unread';
 }
 
 export interface RegularCandidate {
@@ -102,12 +106,27 @@ export function pickLastRegular(
 export interface WebRegularPolicy {
   /** A drop larger than this % against the last regular, with nothing else on the page, is an offer. */
   dropPct: number;
+  /**
+   * Only when the adapter could not read the page that shows the struck price
+   * (`raw_data.price_block = 'unread'`): the chain always shows it when it
+   * reads, so a drop without it is a reading gap, not a new price.
+   */
+  onlyWhenPageUnread?: boolean;
 }
 
 /** Chains whose web price can be an offer shown without the struck price. */
 export const WEB_REGULAR_POLICIES: Readonly<Record<string, WebRegularPolicy>> = {
   'maxi-carrefour': { dropPct: 10 },
+  // The JSON price comes without the "antes", which only the product page
+  // shows; that page fails now and then (src/adapters/mami.ts). Its offers
+  // run from 4 % to 35 % off (Nov-Dec 2026), so any drop over 3 % counts.
+  mami: { dropPct: 3, onlyWhenPageUnread: true },
 };
+
+/** The adapter marked that it could not read the page with the struck price. */
+export function pageUnread(rawData: Record<string, unknown> | null | undefined): boolean {
+  return rawData?.price_block === 'unread';
+}
 
 export type RegularDecision =
   | { kind: 'as_scraped' }
@@ -131,10 +150,13 @@ export function decideWebRegular(args: {
   promotions: Promotion[] | undefined;
   policy: WebRegularPolicy;
   history: KnownRegular | null;
+  /** The adapter could not read the page with the struck price (see {@link pageUnread}). */
+  pageUnread?: boolean;
 }): RegularDecision {
   const { price, listPrice, policy, history } = args;
   if (!(price > 0)) return { kind: 'as_scraped' };
   if (listPrice != null && listPrice > price + 0.005) return { kind: 'as_scraped' };
+  if (policy.onlyWhenPageUnread && !args.pageUnread) return { kind: 'as_scraped' };
   const promos = (args.promotions ?? []).filter((p) => !isPaymentPromo(p));
   const fromHistory = (reason: RegularFromHistoryMark['reason']): RegularDecision => ({
     kind: 'from_history',
@@ -152,7 +174,9 @@ export function decideWebRegular(args: {
     return history.regular > price + 0.005 ? fromHistory('offer_badge') : { kind: 'as_scraped' };
   }
   if (promos.length > 0 || history === null) return { kind: 'as_scraped' };
-  if (price < history.regular * (1 - policy.dropPct / 100)) return fromHistory('drop_without_struck');
+  if (price < history.regular * (1 - policy.dropPct / 100)) {
+    return fromHistory(policy.onlyWhenPageUnread ? 'page_unread' : 'drop_without_struck');
+  }
   return { kind: 'as_scraped' };
 }
 

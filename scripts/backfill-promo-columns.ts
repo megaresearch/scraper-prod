@@ -2,31 +2,41 @@
  * Recompute the client promotion columns of scraped rows from what each row
  * already stores (promotions, price, list_price), with today's rules:
  *
- *   - product promo in Promoción_1, card or account promo in Promoción_2,
- *     and a card never becomes an offer price (#1);
+ *   - slots (src/adapters/promoOrder.ts): product deals ("primary") first; a
+ *     card, payment-method or loyalty deal ("secondary", e.g. "Mi Crf") only
+ *     in Promoción_2, and only when there is no second product deal. With
+ *     only secondaries, Promoción_1 stays empty. A secondary never becomes an
+ *     offer price or a unit discount;
  *   - a multi-unit deal ("2do al 70%", "3x2") priced per unit, and with a
  *     struck price the lower of the two (decision 1);
  *   - with a struck price, a computed percentage never below the selling
  *     price (the stored double discounts of La Coope and California).
  *
  * Only scraped rows (no raw_data.source): flyer and in-store rows have their
- * own writers. Carrefour's promotions were rebuilt from the VTEX teasers by
+ * own writers, and they only ever fill Promoción_1 with a product deal.
+ * Carrefour's promotions were rebuilt from the VTEX teasers by
  * backfill-carrefour-promos.ts; run that first for Carrefour.
  *
- * Every changed row goes to the change log (correcciones/), in a dry run too.
+ * Every changed row goes to the change log (correcciones/), in a dry run too,
+ * with the kind of change (scripts/lib/promoChange.ts). The summary counts
+ * them by chain and kind, for the whole range and from the client's first
+ * day (CLIENT_DATA_FLOOR_DATE) on.
  *
  *   npx tsx --env-file=.env scripts/backfill-promo-columns.ts [--chains=a,b] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
  */
 import { db } from '../src/shared/db.js';
 import { flattenPromotions } from '../src/worker/promotions.js';
 import type { Promotion } from '../src/adapters/types.js';
-import { isPaymentPromo } from '../src/adapters/promoOrder.js';
+import { isSecondaryPromo } from '../src/adapters/promoOrder.js';
 import { openChangeLog } from './lib/changeLog.js';
+import { classifyPromoChange, type PromoCols } from './lib/promoChange.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
 
 const apply = process.argv.includes('--apply');
 const chainsArg = argVal('chains');
-const fromDate = argVal('from') ?? '2026-07-31';
+/** The client's first day (CLIENT_DATA_FLOOR_DATE in src/api/lib/exportClientBase.ts). */
+const CLIENT_FLOOR = '2026-07-31';
+const fromDate = argVal('from') ?? CLIENT_FLOOR;
 const toDate = argVal('to');
 const PAGE = 1000;
 const ID_CHUNK = 200;
@@ -57,7 +67,7 @@ interface Row {
 const COLS =
   'id, scraped_at, status, price, list_price, promotions, promotion_1, promotion_2, offer_price_1, offer_price_2, unit_discount, supermarket_product_id, source:raw_data->>source';
 
-type Cols = Pick<Row, 'promotion_1' | 'promotion_2' | 'offer_price_1' | 'offer_price_2' | 'unit_discount'>;
+type Cols = PromoCols;
 
 const n = (v: number | string | null): number | null => (v == null ? null : Number(v));
 const numEq = (a: number | string | null, b: number | null): boolean => {
@@ -94,7 +104,19 @@ async function main(): Promise<void> {
   );
   const mappings = await loadMappings();
   const byId = new Map(mappings.map((m) => [m.id, m]));
-  const stats = { scanned: 0, toChange: 0, applied: 0, byReason: {} as Record<string, number>, byChain: {} as Record<string, number> };
+  const stats = {
+    scanned: 0,
+    toChange: 0,
+    applied: 0,
+    byReason: {} as Record<string, number>,
+    byChain: {} as Record<string, number>,
+    byChainReason: {} as Record<string, Record<string, number>>,
+    /** The same, only rows the client receives (from CLIENT_FLOOR on). */
+    client: { toChange: 0, byReason: {} as Record<string, number>, byChainReason: {} as Record<string, Record<string, number>> },
+  };
+  const bump = (map: Record<string, number>, key: string): void => {
+    map[key] = (map[key] ?? 0) + 1;
+  };
 
   for (let i = 0; i < mappings.length; i += ID_CHUNK) {
     const ids = mappings.slice(i, i + ID_CHUNK).map((m) => m.id);
@@ -131,7 +153,7 @@ async function main(): Promise<void> {
           flat.promotion_2 !== null &&
           row.promotion_1 === flat.promotion_2 &&
           row.promotion_2 === flat.promotion_1 &&
-          !promotions.some((p) => (p.description === flat.promotion_1 || p.description === flat.promotion_2) && isPaymentPromo(p))
+          !promotions.some((p) => (p.description === flat.promotion_1 || p.description === flat.promotion_2) && isSecondaryPromo(p))
         ) {
           [flat.promotion_1, flat.promotion_2] = [flat.promotion_2, flat.promotion_1];
           [flat.offer_price_1, flat.offer_price_2] = [flat.offer_price_2, flat.offer_price_1];
@@ -143,26 +165,25 @@ async function main(): Promise<void> {
           numEq(row.offer_price_2, flat.offer_price_2) &&
           numEq(row.unit_discount, flat.unit_discount);
         if (same) continue;
-        const reason =
-          (row.promotion_1 ?? null) !== flat.promotion_1 || (row.promotion_2 ?? null) !== flat.promotion_2
-            ? 'promo_order'
-            : n(row.offer_price_1) !== null && flat.offer_price_1 !== null && flat.offer_price_1 > (n(row.offer_price_1) ?? 0)
-              ? 'struck_double_discount'
-              : row.offer_price_1 == null && flat.offer_price_1 != null
-                ? 'bundle_unit_price'
-                : 'offer_recomputed';
-        const mapping = byId.get(row.supermarket_product_id);
-        stats.toChange++;
-        stats.byReason[reason] = (stats.byReason[reason] ?? 0) + 1;
-        const chain = mapping?.supermarket_id ?? '?';
-        stats.byChain[chain] = (stats.byChain[chain] ?? 0) + 1;
         const before: Cols = {
-          promotion_1: row.promotion_1,
-          promotion_2: row.promotion_2,
+          promotion_1: row.promotion_1 ?? null,
+          promotion_2: row.promotion_2 ?? null,
           offer_price_1: n(row.offer_price_1),
           offer_price_2: n(row.offer_price_2),
           unit_discount: n(row.unit_discount),
         };
+        const reason = classifyPromoChange(before, flat, promotions);
+        const mapping = byId.get(row.supermarket_product_id);
+        const chain = mapping?.supermarket_id ?? '?';
+        stats.toChange++;
+        bump(stats.byReason, reason);
+        bump(stats.byChain, chain);
+        bump((stats.byChainReason[chain] ??= {}), reason);
+        if (row.scraped_at.slice(0, 10) >= CLIENT_FLOOR) {
+          stats.client.toChange++;
+          bump(stats.client.byReason, reason);
+          bump((stats.client.byChainReason[chain] ??= {}), reason);
+        }
         log.write({
           table: 'price_snapshots',
           id: row.id,

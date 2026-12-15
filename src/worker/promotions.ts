@@ -14,7 +14,7 @@
  * crash the whole snapshot insert.
  */
 
-import { isPaymentPromo, orderClientPromotions } from '../adapters/promoOrder.js';
+import { clientPromoSlots, isSecondaryPromo } from '../adapters/promoOrder.js';
 import type { Promotion } from '../adapters/types.js';
 
 export interface FlatPromotions {
@@ -105,11 +105,11 @@ export function flattenPromotions(
   regularPrice: number,
   listPrice?: number | null,
 ): FlatPromotions {
-  // Product promo in slot 1, card/account in slot 2. A card listed first by
-  // the site must not push "2do al 70%" off the two columns.
-  const promos = orderClientPromotions(promotions ?? []);
-  const p1 = promos[0];
-  const p2 = promos[1];
+  // Primaries (product deals) first; a card or loyalty deal only in slot 2,
+  // and only when there is no second primary. With only secondaries, slot 1
+  // stays empty (see clientPromoSlots).
+  const promos = promotions ?? [];
+  const { promo1: p1, promo2: p2 } = clientPromoSlots(promos);
 
   // `regularPrice` is the selling price. With a struck price above it, the
   // site's own badge ("- 35%") usually describes that markdown, so a computed
@@ -122,8 +122,9 @@ export function flattenPromotions(
   const notBelowSelling = (offer: number): number =>
     struck !== null ? Math.max(offer, round2(regularPrice)) : offer;
 
-  const computeOfferPrice = (promo: Promotion | undefined): number | null => {
-    if (!promo || isPaymentPromo(promo)) return null;
+  // The same math for a primary in either slot. A secondary never gets a price.
+  const computeOfferPrice = (promo: Promotion | null): number | null => {
+    if (!promo || isSecondaryPromo(promo)) return null;
     // Prefer the exact discounted price when the site published it directly
     // (e.g. Coto's `precioDescuento`) — no rounding from a percentage.
     if (
@@ -152,10 +153,10 @@ export function flattenPromotions(
     return null;
   };
 
-  // Unit discount = largest shelf discount. Card and account deals are excluded.
+  // Unit discount = largest shelf discount. Card, account and loyalty deals are excluded.
   let maxDiscountPct: number | null = null;
   for (const promo of promos) {
-    if (isPaymentPromo(promo)) continue;
+    if (isSecondaryPromo(promo)) continue;
     let pct: number | null = null;
     if (promo.discountPct != null && promo.discountPct > 0) {
       pct = promo.discountPct;

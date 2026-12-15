@@ -63,7 +63,7 @@ describe('buildSummaryMessage', () => {
     const siguen = body.indexOf('SIGUEN ABIERTOS');
     expect(nuevos).toBeGreaterThan(-1);
     expect(siguen).toBeGreaterThan(nuevos);
-    expect(body).toContain('Tarjeta en Promoción_1: Carrefour 2');
+    expect(body).toContain('Tarjeta o fidelidad en Promoción_1: Carrefour 2');
     expect(body).toContain('Limpiador Brisa 900 ml (Carrefour): Promoción_1 trae');
     const ejemplos = body.indexOf('EJEMPLOS DE LOS NUEVOS');
     expect(ejemplos).toBeGreaterThan(siguen);
@@ -139,7 +139,7 @@ describe('buildSummaryMessage', () => {
     );
     const { body } = buildSummaryMessage(input({ findings: many, incidents: ['Coto: caída'] }));
     expect(body.length).toBeLessThanOrEqual(SUMMARY_MAX_CHARS);
-    expect(body).toContain('Tarjeta en Promoción_1: Carrefour 300');
+    expect(body).toContain('Tarjeta o fidelidad en Promoción_1: Carrefour 300');
     const short = buildSummaryMessage(input({ incidents: ['Coto: caída'] })).body;
     expect(short).toContain('Incidentes de captura abiertos: Coto: caída.');
   });

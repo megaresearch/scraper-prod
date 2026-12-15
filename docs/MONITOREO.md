@@ -1,7 +1,7 @@
 # Monitoreo: controles de calidad del dato
 
 Los incidentes (`docs/INCIDENTES.md`) avisan cuando una cadena se cae o la bloquean. El monitoreo
-avisa cuando los datos **salen mal**: una promoción de tarjeta en Promoción_1, un producto con el
+avisa cuando los datos **salen mal**: una promoción de tarjeta o de fidelidad en Promoción_1, un producto con el
 nombre de otro, dos mapeos del mismo EAN, un faltante que venía todos los días. Corre solo, guarda
 cada hallazgo con su motivo y avisa por Telegram y en el panel. **No frena la publicación**: marca, y
 la decisión de publicar sigue siendo de quien revisa el día.
@@ -80,8 +80,8 @@ cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
 | Dos mapeos (`duplicate_mappings`) | Dos mapeos web activos del mismo EAN en una cadena (los de tienda y folleto no cuentan) | Resumen |
 | **Promociones** | | |
 | Promociones que desaparecen (`promos_disappeared`) | Una cadena que suele tener ofertas y hoy tiene muchas menos. Es el cálculo del recuadro de promociones de Publicación (`src/shared/promoHealth.ts`) | Al momento |
-| Tarjeta en Promoción_1 (`card_in_promo1`) | Promoción_1 trae una promoción de tarjeta (`isPaymentPromo`, `src/adapters/promoOrder.ts`) | Resumen |
-| Promoción sin precio (`promo_without_price`) | Una promoción del producto (no de tarjeta) con porcentaje en Promoción_1 y Precio_c/Oferta 1 vacío | Resumen |
+| Tarjeta o fidelidad en Promoción_1 (`card_in_promo1`) | Promoción_1 trae una promoción secundaria: de tarjeta, de medio de pago (`isPaymentPromo`) o de un programa de clientes como “Mi Crf” (`isLoyaltyPromo`), en `src/adapters/promoOrder.ts`. Con la regla de columnas no debería pasar nunca: una secundaria va en Promoción_2. Lee solo el texto, así que no ve las de clientes de Jumbo y Disco, que se reconocen por el tipo | Resumen |
+| Promoción sin precio (`promo_without_price`) | Una promoción del producto (no de tarjeta ni de fidelidad) con porcentaje en Promoción_1 y Precio_c/Oferta 1 vacío | Resumen |
 | Ofertas en La Reina o La Genovesa (`unparsed_offer`) | Una fila con `raw_data.unparsed_offer`: la web muestra una oferta que el adaptador todavía no lee | Al momento |
 | **Precios** | | |
 | Salto del regular (`regular_jump`) | El regular cambia más de un 20 % (umbral editable) contra el último día con regular, en la misma zona | Resumen |

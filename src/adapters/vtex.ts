@@ -298,7 +298,8 @@ function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
   for (const teaser of offer.PromotionTeasers ?? []) {
     if (!teaser?.Name) continue;
 
-    // Text only. Flattening puts the product promo in slot 1 and the card in slot 2.
+    // Text only. Flattening puts product promos first and a card or loyalty
+    // promo only in slot 2 (clientPromoSlots).
     const promo = vtexTeaserPromotion(teaser.Name, teaser.Conditions?.MinimumQuantity);
     out.push({ ...promo, raw: teaser });
   }

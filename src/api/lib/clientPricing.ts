@@ -69,13 +69,19 @@ export interface PriceDataItem {
    */
   Estado: string;
   Precio_Regular: string;
-  /** Price under the 1st active promotion. Empty when there's no promo. */
+  /**
+   * Price under Promocion_1, or the selling price under a struck price (even
+   * with Promocion_1 empty). Empty when there is neither.
+   */
   Precio_c_Oferta_1: string;
-  /** Price under a 2nd concurrent promotion. Empty when there's no 2nd promo. */
+  /** Price under Promocion_2 when it is a 2nd product promo. Empty for a card or loyalty promo. */
   Precio_c_Oferta_2: string;
-  /** Human-readable description of the 1st promotion. */
+  /**
+   * The product's own promo. Empty when it has none, even with a card or
+   * loyalty promo (slot rule: src/adapters/promoOrder.ts).
+   */
   Promocion_1: string;
-  /** Human-readable description of the 2nd promotion. */
+  /** A 2nd product promo or, failing that, the first card / payment / loyalty promo. */
   Promocion_2: string;
   /** Effective unit discount (0..1) derived from list vs. offer price. */
   Descuento_Unitario: string;

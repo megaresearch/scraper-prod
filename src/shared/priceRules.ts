@@ -45,7 +45,7 @@
  * finding says which rules marked it.
  */
 
-import { isPaymentPromo } from '../adapters/promoOrder.js';
+import { isSecondaryPromo } from '../adapters/promoOrder.js';
 import { OFFER_BADGE_RE } from './regularPolicy.js';
 
 /** Version of the rules and their defaults. Bump on any change of either. */
@@ -198,15 +198,15 @@ function comparableRegular(p: PricePoint | null | undefined): number | null {
 }
 
 /**
- * A product promotion that explains a lower regular. Card or account deals
- * (Promoción_2) do not change the shelf price, and an offer badge such as
+ * A product promotion that explains a lower regular. Card, account and
+ * loyalty deals do not change the shelf price, and an offer badge such as
  * "Folleto Maxi" says the price itself is an offer, so neither counts.
  */
 export function isProductPromotion(text: string | null | undefined): boolean {
   const t = (text ?? '').trim();
   if (!t) return false;
   if (OFFER_BADGE_RE.test(t)) return false;
-  return !isPaymentPromo({ type: 'unknown', description: t });
+  return !isSecondaryPromo({ type: 'unknown', description: t });
 }
 
 // -----------------------------------------------------------------------------

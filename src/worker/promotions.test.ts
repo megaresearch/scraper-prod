@@ -15,6 +15,7 @@ import {
   discountPctToFraction,
 } from './promotions.js';
 import type { Promotion } from '../adapters/types.js';
+import { pricePointFromSnapshot } from '../shared/priceRules.js';
 
 const promo = (over: Partial<Promotion>): Promotion => ({
   type: 'discount',
@@ -205,5 +206,119 @@ describe('Coto offers keep their published price', () => {
     expect(flat.offer_price_1).toBe(1520);
     expect(flat.promotion_2).toBe('Tarjeta Comunidad Coto 10%');
     expect(flat.offer_price_2).toBeNull();
+  });
+});
+
+describe('client slots: primary promotions first, card and loyalty in Promoción_2', () => {
+  const card = promo({ type: 'payment_method', description: 'Tarjeta Carrefour 15%', discountPct: 15 });
+  const miCrf = promo({
+    type: 'bundle',
+    description: 'PROMO-2do al 50% Mi Crf Max 8 unidades Combinable CIF-Reg-2-50-Gigante10 al 17.12',
+  });
+
+  it('one primary and a card: the primary priced in slot 1, the card unpriced in slot 2', () => {
+    const flat = flattenPromotions([promo({ type: 'bundle', description: '2do al 70%' }), card], 1000);
+    expect(flat).toEqual({
+      promotion_1: '2do al 70%',
+      promotion_2: 'Tarjeta Carrefour 15%',
+      offer_price_1: 650,
+      offer_price_2: null,
+      unit_discount: 0.35,
+    });
+  });
+
+  it('two primaries and a card: both primaries priced, the card left out', () => {
+    const flat = flattenPromotions(
+      [card, promo({ description: '25%', discountPct: 25 }), promo({ type: 'bundle', description: '2do al 70%' })],
+      1000,
+    );
+    expect(flat).toEqual({
+      promotion_1: '25%',
+      promotion_2: '2do al 70%',
+      offer_price_1: 750,
+      offer_price_2: 650,
+      unit_discount: 0.35,
+    });
+  });
+
+  it('prices a second primary like the first one, under a struck price too', () => {
+    // List 1000, selling 900: "10%" never goes below the selling price, and
+    // "2do al 70%" is priced on the regular.
+    const flat = flattenPromotions(
+      [promo({ description: '10%', discountPct: 10 }), promo({ type: 'bundle', description: '2do al 70%' })],
+      900,
+      1000,
+    );
+    expect(flat.offer_price_1).toBe(900);
+    expect(flat.offer_price_2).toBe(650);
+  });
+
+  it('only a card: Promoción_1 empty, the card in Promoción_2, no prices', () => {
+    expect(flattenPromotions([card], 1000)).toEqual({
+      promotion_1: null,
+      promotion_2: 'Tarjeta Carrefour 15%',
+      offer_price_1: null,
+      offer_price_2: null,
+      unit_discount: null,
+    });
+  });
+
+  it('only one primary: Promoción_2 empty', () => {
+    const flat = flattenPromotions([promo({ description: '20%Dto', discountPct: 20, offerPrice: 1520 })], 1900);
+    expect(flat.promotion_1).toBe('20%Dto');
+    expect(flat.promotion_2).toBeNull();
+    expect(flat.offer_price_2).toBeNull();
+  });
+
+  it('a Mi Crf deal is loyalty: Promoción_2, without a price or a unit discount', () => {
+    // Stored as a bundle before the loyalty matcher existed: the text decides.
+    expect(flattenPromotions([miCrf], 3239)).toEqual({
+      promotion_1: null,
+      promotion_2: miCrf.description,
+      offer_price_1: null,
+      offer_price_2: null,
+      unit_discount: null,
+    });
+    const withDeal = flattenPromotions([miCrf, promo({ type: 'bundle', description: '2do al 70%' })], 1000);
+    expect(withDeal).toEqual({
+      promotion_1: '2do al 70%',
+      promotion_2: miCrf.description,
+      offer_price_1: 650,
+      offer_price_2: null,
+      unit_discount: 0.35,
+    });
+  });
+
+  it("a Cencosud members' deal is loyalty by its type", () => {
+    const prime = promo({ type: 'loyalty', description: '2do al 80% — vigente 18/11 al 24/11' });
+    const flat = flattenPromotions([prime], 5700);
+    expect(flat.promotion_1).toBeNull();
+    expect(flat.promotion_2).toBe('2do al 80% — vigente 18/11 al 24/11');
+    expect(flat.offer_price_2).toBeNull();
+    expect(flat.unit_discount).toBeNull();
+  });
+
+  it('a card with a struck price: Promoción_1 empty, and the client view still shows the shelf offer', () => {
+    // Regular 1000 struck, selling 900, plus a card deal.
+    const flat = flattenPromotions([card], 900, 1000);
+    expect(flat.promotion_1).toBeNull();
+    expect(flat.promotion_2).toBe('Tarjeta Carrefour 15%');
+    expect(flat.offer_price_1).toBeNull();
+    // The client view (migration 040) puts the selling price in
+    // Precio_c_Oferta_1 under a struck price, whatever Promoción_1 says.
+    const point = pricePointFromSnapshot({
+      scraped_at: '2026-12-10T12:00:00Z',
+      status: 'ok',
+      price: 900,
+      list_price: 1000,
+      offer_price_1: flat.offer_price_1,
+      offer_price_2: flat.offer_price_2,
+      promotion_1: flat.promotion_1,
+      promotion_2: flat.promotion_2,
+      raw_data: {},
+    });
+    expect(point.regular).toBe(1000);
+    expect(point.offer).toBe(900);
+    expect(point.lowest).toBe(900);
   });
 });

@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import { flattenPromotions } from '../../src/worker/promotions.js';
+import type { Promotion } from '../../src/adapters/types.js';
+import { classifyPromoChange, type PromoCols } from './promoChange.js';
+
+const card: Promotion = { type: 'payment_method', description: 'Tarjeta Carrefour 15%' };
+const miCrf: Promotion = { type: 'bundle', description: 'PROMO-2do al 50% Mi Crf Max 8 unidades' };
+const deal: Promotion = { type: 'bundle', description: '2do al 70%' };
+const markdown: Promotion = { type: 'discount', description: '25%', discountPct: 25 };
+
+const cols = (over: Partial<PromoCols>): PromoCols => ({
+  promotion_1: null,
+  promotion_2: null,
+  offer_price_1: null,
+  offer_price_2: null,
+  unit_discount: null,
+  ...over,
+});
+
+/** What today's rule writes for the row, and why it differs from `before`. */
+const kind = (before: PromoCols, promotions: Promotion[], price = 1000, list: number | null = null) =>
+  classifyPromoChange(before, flattenPromotions(promotions, price, list), promotions);
+
+describe('classifyPromoChange', () => {
+  it('a card alone in Promoción_1 moves to Promoción_2', () => {
+    expect(kind(cols({ promotion_1: card.description }), [card])).toBe('card_p1_to_p2');
+  });
+
+  it('a Mi Crf deal priced in Promoción_1 moves to Promoción_2 without its price', () => {
+    const before = cols({ promotion_1: miCrf.description, offer_price_1: 750, unit_discount: 0.25 });
+    expect(kind(before, [miCrf])).toBe('loyalty_to_p2');
+  });
+
+  it('a Mi Crf deal leaves both columns when the site listed a card first', () => {
+    const before = cols({ promotion_1: miCrf.description, promotion_2: card.description, offer_price_1: 750, unit_discount: 0.25 });
+    expect(kind(before, [card, miCrf])).toBe('loyalty_dropped');
+  });
+
+  it('a Mi Crf deal priced in Promoción_2 loses its price', () => {
+    const before = cols({
+      promotion_1: deal.description,
+      promotion_2: miCrf.description,
+      offer_price_1: 650,
+      offer_price_2: 750,
+      unit_discount: 0.35,
+    });
+    expect(kind(before, [deal, miCrf])).toBe('loyalty_unpriced');
+  });
+
+  it('a Mi Crf deal out of the slots no longer drives the unit discount', () => {
+    // Same slots. The Mi Crf 25 % was the largest discount; "2do al 20%" gives 10 %.
+    const weak: Promotion = { type: 'bundle', description: '2do al 20%' };
+    const before = cols({ promotion_1: weak.description, promotion_2: card.description, offer_price_1: 900, unit_discount: 0.25 });
+    expect(kind(before, [card, weak, miCrf])).toBe('loyalty_unpriced');
+  });
+
+  it('two product deals push the card out of Promoción_2', () => {
+    const before = cols({ promotion_1: markdown.description, promotion_2: card.description, offer_price_1: 750, unit_discount: 0.25 });
+    expect(kind(before, [card, markdown, deal])).toBe('secondary_dropped');
+  });
+
+  it('keeps the earlier reasons for rows whose slots do not move', () => {
+    const struck = cols({ promotion_1: '- 35%', offer_price_1: 3591.25, unit_discount: 0.35 });
+    expect(kind(struck, [{ type: 'discount', description: '- 35%', discountPct: 35 }], 5525, 8500)).toBe(
+      'struck_double_discount',
+    );
+    expect(kind(cols({ promotion_1: deal.description }), [deal])).toBe('bundle_unit_price');
+  });
+});

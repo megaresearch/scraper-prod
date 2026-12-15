@@ -1,0 +1,66 @@
+/**
+ * Why a row's promotion columns change when they are recomputed with today's
+ * slot rule (src/adapters/promoOrder.ts). Pure, for the backfill's report.
+ */
+import { isLoyaltyPromo, isPaymentPromo } from '../../src/adapters/promoOrder.js';
+import type { Promotion } from '../../src/adapters/types.js';
+
+export type PromoCols = {
+  promotion_1: string | null;
+  promotion_2: string | null;
+  offer_price_1: number | null;
+  offer_price_2: number | null;
+  unit_discount: number | null;
+};
+
+export type PromoChangeKind =
+  /** A card in Promoción_1, no product deal: Promoción_1 empties, the card goes to Promoción_2. */
+  | 'card_p1_to_p2'
+  /** A loyalty deal ("Mi Crf") leaves Promoción_1 and its price, and goes to Promoción_2. */
+  | 'loyalty_to_p2'
+  /** A loyalty deal leaves Promoción_1 and both columns: a card the site listed first takes Promoción_2. */
+  | 'loyalty_dropped'
+  /** A loyalty deal already in Promoción_2, or out of the slots, loses its price or unit discount. */
+  | 'loyalty_unpriced'
+  /** Two product deals: the second takes Promoción_2 from the card or loyalty deal. */
+  | 'secondary_dropped'
+  /** Any other change of slot text (rows stored before the earlier ordering fix). */
+  | 'promo_order'
+  /** Same texts, a computed offer above the stored one: the double discount under a struck price. */
+  | 'struck_double_discount'
+  /** Same texts, a multi-unit deal that had no price. */
+  | 'bundle_unit_price'
+  /** Same texts, any other price or unit discount change. */
+  | 'offer_recomputed';
+
+type SlotKind = 'card' | 'loyalty' | 'primary';
+
+const near = (a: number | null, b: number | null): boolean =>
+  a === null || b === null ? a === b : Math.abs(a - b) < 0.005;
+
+export function classifyPromoChange(before: PromoCols, after: PromoCols, promotions: readonly Promotion[]): PromoChangeKind {
+  const byText = new Map(promotions.map((p) => [p.description, p]));
+  const kindOf = (text: string | null): SlotKind | null => {
+    if (text === null) return null;
+    const promo = byText.get(text) ?? { type: 'unknown' as const, description: text };
+    if (isPaymentPromo(promo)) return 'card';
+    if (isLoyaltyPromo(promo)) return 'loyalty';
+    return 'primary';
+  };
+  const b1 = kindOf(before.promotion_1);
+  const b2 = kindOf(before.promotion_2);
+  const a2 = kindOf(after.promotion_2);
+
+  if (b1 === 'card' && after.promotion_1 === null) return 'card_p1_to_p2';
+  if (b1 === 'loyalty') return after.promotion_2 === before.promotion_1 ? 'loyalty_to_p2' : 'loyalty_dropped';
+  if ((b2 === 'card' || b2 === 'loyalty') && a2 === 'primary') return 'secondary_dropped';
+  const pricesMoved = !near(before.offer_price_2, after.offer_price_2) || !near(before.unit_discount, after.unit_discount);
+  if (b2 === 'loyalty' || (pricesMoved && promotions.some(isLoyaltyPromo))) return 'loyalty_unpriced';
+
+  if (before.promotion_1 !== after.promotion_1 || before.promotion_2 !== after.promotion_2) return 'promo_order';
+  if (before.offer_price_1 !== null && after.offer_price_1 !== null && after.offer_price_1 > before.offer_price_1) {
+    return 'struck_double_discount';
+  }
+  if (before.offer_price_1 === null && after.offer_price_1 !== null) return 'bundle_unit_price';
+  return 'offer_recomputed';
+}

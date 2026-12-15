@@ -251,7 +251,7 @@ function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
     if (!teaser?.Name) continue;
 
     // Text only — no discountPct / offerPrice. Slot order is applied when the
-    // snapshot is flattened (product promo, then card / cuenta digital).
+    // snapshot is flattened (product promos, then card / cuenta digital / Mi Crf).
     const promo = vtexTeaserPromotion(teaser.Name, teaser.Conditions?.MinimumQuantity);
     out.push({ ...promo, raw: teaser });
   }

@@ -248,10 +248,10 @@ La respuesta es un objeto con la siguiente estructura:
 | `Desc_Sku_Sitio` | Sí | Descripción del producto tal como figura en el sitio relevado. | `"DESINF.AMBIENTE LYSOFORM ORIGINAL 360 ML."` |
 | `Estado` | Sí | Estado del relevamiento del registro. `Disponible` indica un precio real; cualquier otro valor indica que ese día no hubo precio y explica el motivo (ver [Estados](#51-estados-del-registro-estado)). | `"Disponible"` |
 | `Precio_Regular` | Sí | Precio regular, el habitual de la cadena. **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`, y también en un producto disponible cuando la fuente mostró solo el precio de oferta y no hay un regular conocido de esa cadena en los últimos 30 días (ver 5.2). | `"3648"` |
-| `Precio_c_Oferta_1` | Sí | Precio con la 1ª promoción vigente. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción; si además hay precio tachado, el más bajo de los dos. **Vacío (`""`)** si no hay promoción. | `"2999"` |
-| `Precio_c_Oferta_2` | Sí | Precio con una 2ª promoción simultánea. **Vacío (`""`)** si no hay una segunda promoción. | `""` |
-| `Promocion_1` | Sí | Descripción de la 1ª promoción. **Vacío (`""`)** si no hay promoción. | `"2da unidad al 70%"` |
-| `Promocion_2` | Sí | Descripción de la 2ª promoción. **Vacío (`""`)** si no hay una segunda promoción. | `""` |
+| `Precio_c_Oferta_1` | Sí | Precio con la promoción de `Promocion_1`. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción. Si la cadena muestra un precio tachado, lleva el precio de venta (o el de la promoción, si es más bajo), aunque `Promocion_1` venga vacío. **Vacío (`""`)** si no hay precio tachado ni promoción del producto (ver 5.3). | `"2999"` |
+| `Precio_c_Oferta_2` | Sí | Precio con la promoción de `Promocion_2` cuando es una segunda promoción del producto, calculado igual que `Precio_c_Oferta_1`. **Vacío (`""`)** si `Promocion_2` es de tarjeta, de medio de pago o de un programa de clientes, o si no hay segunda promoción (ver 5.3). | `""` |
+| `Promocion_1` | Sí | Descripción de la promoción del producto. **Vacío (`""`)** si el producto no tiene una promoción propia, aunque tenga una de tarjeta o de un programa de clientes (ver 5.3). | `"2da unidad al 70%"` |
+| `Promocion_2` | Sí | Una segunda promoción del producto o, si no la hay, la promoción de tarjeta, de medio de pago o de un programa de clientes (ver 5.3). **Vacío (`""`)** si no hay ninguna. | `""` |
 | `Descuento_Unitario` | Sí | Descuento unitario efectivo (0 a 1) derivado de precio de lista vs. precio con oferta. **Vacío (`""`)** si no hay descuento. | `"0.1779"` |
 | `URL` | Sí | URL de la página del producto relevada. | `"https://..."` |
 | `Precio_Mas_Bajo` | Sí | Precio más bajo detectado (considerando ofertas vigentes). **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`. | `"2999"` |
@@ -300,6 +300,44 @@ páginas que muestran la oferta sin el precio tachado. En esos registros:
 |--------|------------------|---------------------|---------------|
 | Folleto a $2.199; regular de la cadena hace 10 días: $3.229 | `"3229"` | `"2199"` | `"Folleto"` |
 | Folleto a $2.199; sin regular en los últimos 30 días | `""` | `"2199"` | `"Folleto"` |
+
+### 5.3 Promociones: qué va en cada columna
+
+Cada registro tiene dos lugares para promociones: `Promocion_1` con `Precio_c_Oferta_1`, y
+`Promocion_2` con `Precio_c_Oferta_2`. Las promociones se separan en dos tipos:
+
+- **Del producto:** dependen solo del producto. Un descuento directo (`"25%"`), una promoción por
+  cantidad (`"3x2"`, `"2do al 70%"`), un precio mayorista desde cierta cantidad.
+- **De tarjeta o de clientes:** dependen de cómo se paga o de quién compra. Un descuento con la
+  tarjeta o la cuenta de la cadena, cuotas, o una promoción exclusiva de un programa de clientes de
+  la cadena (por ejemplo, las de Mi Carrefour).
+
+Cómo se completan las columnas:
+
+- **Una promoción del producto**, con o sin promociones de tarjeta: la del producto va en
+  `Promocion_1`, con su precio en `Precio_c_Oferta_1`. Si además hay una de tarjeta o de clientes, va
+  en `Promocion_2`.
+- **Dos o más promociones del producto:** las dos primeras van en `Promocion_1` y `Promocion_2`, cada
+  una con su precio. Las de tarjeta o de clientes no se informan.
+- **Solo promociones de tarjeta o de clientes:** `Promocion_1` va vacío y la promoción va en
+  `Promocion_2`.
+- **Sin promociones:** las dos columnas van vacías.
+
+Las promociones de tarjeta o de clientes no tienen precio: `Precio_c_Oferta_2` va vacío, porque no
+todos los compradores acceden a ellas. Si hay más de una, va la primera que muestra la cadena.
+
+Ejemplos, para un producto con precio regular de $1.000:
+
+| Lo que muestra la cadena | `Promocion_1` | `Precio_c_Oferta_1` | `Promocion_2` | `Precio_c_Oferta_2` |
+|--------------------------|---------------|---------------------|---------------|---------------------|
+| "2do al 70%" y "Tarjeta 15%" | `"2do al 70%"` | `"650"` | `"Tarjeta 15%"` | `""` |
+| "25%", "2do al 70%" y "Tarjeta 15%" | `"25%"` | `"750"` | `"2do al 70%"` | `"650"` |
+| Solo "Tarjeta 15%" | `""` | `""` | `"Tarjeta 15%"` | `""` |
+| Solo "2do al 50% Mi Crf" (exclusiva de Mi Carrefour) | `""` | `""` | `"2do al 50% Mi Crf"` | `""` |
+| Precio tachado de $1.000, venta a $900, y "Tarjeta 15%" | `""` | `"900"` | `"Tarjeta 15%"` | `""` |
+
+En el último caso `Precio_Regular` es `"1000"`: el precio tachado es una rebaja de góndola, para
+todos los compradores, y por eso va en `Precio_c_Oferta_1` aunque no haya texto de promoción.
 
 ---
 

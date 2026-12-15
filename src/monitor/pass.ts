@@ -4,10 +4,17 @@
  *   - runMonitorAfterRun: when a run is finalized, after its incidents
  *     (src/orchestrator/finalize.ts), over the day's prices and before
  *     publishing. Rules marked 'immediate' reach Telegram when their alert
- *     opens.
- *   - runMonitorSummary: on MONITOR_CRON, before the client's 10:30
- *     extraction, over what the client receives that day (flyers and in-store
- *     prices approved after the run included). Sends the daily summary.
+ *     opens. After the day's main run it also sends the daily summary, so the
+ *     review gets the largest window before the client's extraction.
+ *   - runMonitorSummary: the control pass on MONITOR_CRON, before the client's
+ *     10:30 extraction, over what the client receives that day (flyers and
+ *     in-store prices approved after the run included). Sends the summary only
+ *     if no pass of the day sent it (the main run did not finish, or the send
+ *     after it failed).
+ *
+ * The summary goes out once a day: the pass that sends it records it in its
+ * stats (`stats.summary`, store.ts), and the others of the day read that.
+ * Recovery runs and runs scoped to one chain never send it.
  *
  * Both are best-effort: a failure goes to the log and Sentry, the run still
  * closes as before, and the summary says the monitoring did not run. The
@@ -25,14 +32,17 @@ import { loadDayRuns, loadMonitorInput, type LoadMode, type LoaderCache } from '
 import { evaluateRules, MONITOR_RULES_VERSION, type EvaluationResult } from './rules.js';
 import {
   finishPass,
+  findSummarySent,
   loadLiveFindings,
   loadPasses,
+  markSummarySent,
   startPass,
   storeFindings,
+  type PassRow,
   type StoreResult,
 } from './store.js';
 import { buildSummaryMessage } from './summary.js';
-import type { MonitorPhase } from './types.js';
+import type { MonitorPhase, SummaryTrigger } from './types.js';
 
 export interface PassArgs {
   phase: MonitorPhase;
@@ -132,57 +142,134 @@ function countBy(values: string[]): Record<string, number> {
 }
 
 /**
- * Finalize hook: a pass over the run's day. Never throws: the run is already
- * finalized and must stay so.
+ * Whether a run is the day's main run, the one whose close sends the summary:
+ * not a recovery (re-run of a chain's failed products, `metadata.recovery`,
+ * src/orchestrator/recovery.ts and POST /v1/runs/:id/retry-failed) nor a run
+ * scoped to one chain (`--run-now --supermarket=`, `metadata.filter_supermarket`).
  */
-export async function runMonitorAfterRun(runId: string): Promise<void> {
-  if (!env.MONITOR_ENABLED) return;
-  try {
-    const { data, error } = await db.from('scrape_runs').select('started_at').eq('id', runId).maybeSingle();
-    if (error) throw error;
-    if (!data) return;
-    const day = String(data.started_at).slice(0, 10);
-    await runMonitorPass({ phase: 'run', day, runId });
-  } catch (err) {
-    logger.error({ err, runId }, 'monitor pass failed (run still finalized)');
-    captureError(err, { phase: 'monitor-run', runId });
-  }
+export function isMainRun(metadata: unknown): boolean {
+  if (typeof metadata !== 'object' || metadata === null) return true;
+  const m = metadata as Record<string, unknown>;
+  return m.recovery !== true && !m.filter_supermarket;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err);
 }
 
 /**
- * The pass before the 10:30 extraction, then the daily summary. The summary
- * goes out even when the pass fails, saying so. Never throws.
+ * Finalize hook: a pass over the run's day and, after the day's main run, the
+ * daily summary (once a day). Never throws: the run is already finalized and
+ * must stay so.
  */
-export async function runMonitorSummary(opts: { day?: string } = {}): Promise<void> {
+export async function runMonitorAfterRun(runId: string): Promise<void> {
   if (!env.MONITOR_ENABLED) return;
-  const day = opts.day ?? todayInBuenosAires();
+  let day: string | null = null;
+  let main = false;
+  let passId: string | null = null;
   let failure: string | null = null;
   try {
-    await runMonitorPass({ phase: 'summary', day });
+    const { data, error } = await db.from('scrape_runs').select('started_at, metadata').eq('id', runId).maybeSingle();
+    if (error) throw error;
+    if (!data) return;
+    day = String(data.started_at).slice(0, 10);
+    main = isMainRun(data.metadata);
+    passId = (await runMonitorPass({ phase: 'run', day, runId })).passId;
   } catch (err) {
-    failure = err instanceof Error ? err.message : String(err);
+    failure = errorMessage(err);
+    logger.error({ err, runId }, 'monitor pass failed (run still finalized)');
+    captureError(err, { phase: 'monitor-run', runId });
+  }
+  // Without the run's row there is no day: the control pass sends it.
+  if (day !== null && main) await sendDailySummary({ day, trigger: 'run', runId, passId, failure });
+}
+
+/**
+ * The control pass before the 10:30 extraction, then the daily summary if no
+ * pass of the day sent it. The summary goes out even when the pass fails,
+ * saying so. `force` (--monitor-now) sends it again anyway. Never throws.
+ */
+export async function runMonitorSummary(opts: { day?: string; force?: boolean } = {}): Promise<void> {
+  if (!env.MONITOR_ENABLED) return;
+  const day = opts.day ?? todayInBuenosAires();
+  let passId: string | null = null;
+  let failure: string | null = null;
+  try {
+    passId = (await runMonitorPass({ phase: 'summary', day })).passId;
+  } catch (err) {
+    failure = errorMessage(err);
     logger.error({ err, day }, 'monitor summary pass failed');
     captureError(err, { phase: 'monitor-summary', day });
   }
+  await sendDailySummary({ day, trigger: opts.force ? 'manual' : 'cron', runId: null, passId, failure });
+}
+
+interface SummaryRequest {
+  day: string;
+  trigger: SummaryTrigger;
+  /** The run whose close sends it (trigger 'run'). */
+  runId: string | null;
+  /** The pass that sends it, when it returned; else looked up among the day's passes. */
+  passId: string | null;
+  /** This pass's error, when it failed. */
+  failure: string | null;
+}
+
+/**
+ * Send the day's summary unless a pass of the day already did ('manual' sends
+ * it anyway), and record it on this pass. Never throws.
+ */
+async function sendDailySummary(req: SummaryRequest): Promise<void> {
+  const { day, failure } = req;
+  const log = logger.child({ monitor: 'summary', day, trigger: req.trigger, runId: req.runId });
+  let passes: PassRow[];
+  let sent: boolean;
   try {
-    await sendSummary(day, failure);
+    passes = await loadPasses(day);
+    const already = findSummarySent(passes);
+    if (already && req.trigger !== 'manual') {
+      log.info({ sentAt: already.sent_at, by: already.trigger }, 'monitor summary already sent for the day');
+      return;
+    }
+    sent = await sendSummary(day, req.trigger, failure, passes);
   } catch (err) {
-    logger.error({ err, day }, 'monitor summary could not be built');
-    captureError(err, { phase: 'monitor-summary-send', day });
+    log.error({ err }, 'monitor summary could not be built');
+    captureError(err, { phase: 'monitor-summary-send', day, trigger: req.trigger });
     await notifyAlert({
       severity: 'warning',
       title: `Monitoreo del ${day}`,
-      body: `El monitoreo no pudo armar el resumen${failure ? ` y la pasada falló (${failure})` : ''}: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
+      body: `El monitoreo no pudo armar el resumen${failure ? ` y la pasada falló (${failure})` : ''}: ${errorMessage(err)}`,
     }).catch(() => undefined);
+    return;
+  }
+  if (!sent) {
+    // Telegram off, or the send failed: not recorded, so the control pass tries again.
+    log.warn('monitor summary not delivered');
+    return;
+  }
+  const phase: MonitorPhase = req.trigger === 'run' ? 'run' : 'summary';
+  const own = req.passId ?? passes.find((p) => p.phase === phase && p.scrape_run_id === req.runId)?.id ?? null;
+  if (!own) {
+    log.warn('monitor summary sent, but its pass is not recorded: the control pass may send it again');
+    return;
+  }
+  try {
+    await markSummarySent(own, { sent_at: new Date().toISOString(), trigger: req.trigger });
+  } catch (err) {
+    log.error({ err, passId: own }, 'could not record the monitor summary as sent');
+    captureError(err, { phase: 'monitor-summary-mark', day, passId: own });
   }
 }
 
-async function sendSummary(day: string, failure: string | null): Promise<void> {
-  const [findings, passes, dayRuns, names, incidents] = await Promise.all([
+/** Build and send the summary. Whether Telegram got it. */
+async function sendSummary(
+  day: string,
+  trigger: SummaryTrigger,
+  failure: string | null,
+  passes: PassRow[],
+): Promise<boolean> {
+  const [findings, dayRuns, names, incidents] = await Promise.all([
     loadLiveFindings(),
-    loadPasses(day),
     loadDayRuns(day),
     chainNames(),
     db
@@ -200,11 +287,13 @@ async function sendSummary(day: string, failure: string | null): Promise<void> {
     findings,
     chainName: (id) => names.get(id) ?? id,
     passes,
+    trigger,
     failure,
     dayRuns,
     incidents,
   });
   // warning, not info: with the default TELEGRAM_MIN_SEVERITY, info never arrives.
   const sent = await notifyAlert({ severity: 'warning', title, body });
-  logger.info({ day, sent, findings: findings.length }, 'monitor summary sent');
+  logger.info({ day, trigger, sent, findings: findings.length }, 'monitor summary sent');
+  return sent;
 }

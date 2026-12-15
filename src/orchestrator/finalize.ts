@@ -10,7 +10,9 @@
  *   3. Evaluate incidents per chain (src/alerts/aggregate.ts + policy.ts).
  *   4. Update each supermarket's `health_status`.
  *   5. Run the monitoring over the day (src/monitor/pass.ts), before the day
- *      is published. Best-effort: it never blocks finalize or publishing.
+ *      is published, and after the day's main run send the daily summary
+ *      (once a day: not after recoveries). Best-effort: it never blocks
+ *      finalize or publishing.
  *
  * Why poll instead of triggering off the worker? Two reasons:
  *   - Workers don't reliably know which job is "the last one" (jobs span
@@ -154,7 +156,8 @@ async function finalizeRun(
 
   // 5. Monitoring: data-quality rules over the day's prices, after the
   //    incidents and before publishing. Findings show in Publicación; the rules
-  //    marked "al momento" reach Telegram. Never throws (errors go to Sentry).
+  //    marked "al momento" reach Telegram. After the day's main run it also
+  //    sends the daily summary, once a day. Never throws (errors go to Sentry).
   await runMonitorAfterRun(run.id);
 
   log.info(

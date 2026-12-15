@@ -10,11 +10,19 @@ import type { TaxonomyEntry } from '../shared/taxonomy.js';
 
 /**
  * When a pass runs:
- *   - run:      when a scrape run is finalized, before publishing;
- *   - summary:  before the client's 10:30 extraction, and it sends the summary;
+ *   - run:      when a scrape run is finalized, before publishing. After the
+ *               day's main run it also sends the daily summary;
+ *   - summary:  the control pass on MONITOR_CRON, before the client's 10:30
+ *               extraction. Sends the summary only if no pass of the day did;
  *   - backfill: over past days, from scripts/monitor-backfill.ts (never notifies).
  */
 export type MonitorPhase = 'run' | 'summary' | 'backfill';
+
+/**
+ * What sends the daily summary: 'run' right after the day's main run closes,
+ * 'cron' the MONITOR_CRON pass when it had not gone out, 'manual' --monitor-now.
+ */
+export type SummaryTrigger = 'run' | 'cron' | 'manual';
 
 /** Client view status (`Estado`) mapped back to the internal snapshot status. */
 export type ClientStatus = 'ok' | 'out_of_stock' | 'not_found' | 'delisted' | 'no_price' | 'other';

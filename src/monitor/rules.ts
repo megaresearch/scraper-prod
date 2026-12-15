@@ -252,7 +252,7 @@ const dayNotClosed: MonitorRule = {
     id: 'day_not_closed',
     title: 'Día sin cerrar o sin publicar',
     group: 'captura',
-    description: 'La corrida del día sigue abierta o sin publicar a la hora del resumen.',
+    description: 'La corrida del día sigue abierta o sin publicar en la pasada de control de las 10:00.',
     request: null,
     notify: 'immediate',
     severity: 'critical',

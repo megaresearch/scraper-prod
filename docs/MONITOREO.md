@@ -12,8 +12,8 @@ Código: `src/monitor/`. Tablas: `monitor_passes` y `monitor_findings` (migraci�
 
 | Pasada | Cuándo | Sobre qué | Avisa |
 | --- | --- | --- | --- |
-| `run` | Al cerrar cada corrida, después de los incidentes (`src/orchestrator/finalize.ts`, paso 5) | Los precios del día en la vista previa (`client_base_preview`), antes de publicar | Telegram al momento, solo las reglas "al momento" |
-| `summary` | `MONITOR_CRON`, por defecto 10:00 de Buenos Aires, antes de la extracción de las 10:30 | Lo que el cliente recibe ese día, con los folletos y la tienda aprobados después de la corrida | El resumen del día por Telegram |
+| `run` | Al cerrar cada corrida, después de los incidentes (`src/orchestrator/finalize.ts`, paso 5) | Los precios del día en la vista previa (`client_base_preview`), antes de publicar | Telegram al momento, solo las reglas "al momento". Después de la corrida principal del día, el resumen del día |
+| `summary` (de control) | `MONITOR_CRON`, por defecto 10:00 de Buenos Aires, antes de la extracción de las 10:30 | Lo que el cliente recibe ese día, con los folletos y la tienda aprobados después de la corrida | Las reglas "al momento". El resumen, solo si ese día todavía no salió |
 | `backfill` | A mano, con `scripts/monitor-backfill.ts` | Días pasados, como los recibió el cliente (`client_base`) | Nada |
 
 Es de **mejor esfuerzo**: si una pasada falla, el error va al log y a Sentry, la corrida cierra como
@@ -25,12 +25,38 @@ Variables (`src/shared/env.ts`):
 | Variable | Por defecto | Qué hace |
 | --- | --- | --- |
 | `MONITOR_ENABLED` | `true` | `false` apaga las dos pasadas y el resumen |
-| `MONITOR_CRON` | `0 10 * * *` | Hora de la pasada del resumen, en `TZ` |
+| `MONITOR_CRON` | `0 10 * * *` | Hora de la pasada de control, en `TZ`. Es también la hora de respaldo del resumen |
 
-A mano, la pasada del resumen (manda el resumen): `node --env-file=.env dist/src/orchestrator/index.js --monitor-now`.
+A mano, la pasada de control (manda el resumen aunque ya haya salido ese día):
+`node --env-file=.env dist/src/orchestrator/index.js --monitor-now`.
 
 El "día" de una pasada es la fecha UTC de inicio de la corrida (la corrida de las 06:00 de Buenos
-Aires es las 09:00 UTC del mismo día) o, en el resumen, el día de hoy en Buenos Aires.
+Aires es las 09:00 UTC del mismo día) o, en la pasada de control, el día de hoy en Buenos Aires.
+
+### El resumen: una vez por día, apenas termina la corrida
+
+Sale **apenas cierra la corrida principal del día**, después de su pasada, para que quien revisa
+tenga la mayor ventana posible antes de la extracción del cliente. Sale **una sola vez por día**:
+
+- **La corrida principal** es la que no es una recuperación ni de una sola cadena. Las
+  recuperaciones (las re-corridas de lo que falló en una cadena, automáticas o pedidas desde
+  el panel o Telegram) llevan `metadata.recovery = true` y `metadata.source_run_id` con la corrida
+  de origen, que es como Publicación las agrupa bajo el día. Las de una sola cadena
+  (`--run-now --supermarket=`) llevan `metadata.filter_supermarket`. Esas corren su pasada pero no
+  mandan el resumen.
+- **Ya salió:** la pasada que lo manda lo anota en sus `stats` (`stats.summary`, con la hora y quién
+  lo mandó: `run`, `cron` o `manual`). Antes de mandarlo, cada pasada mira las del día en
+  `monitor_passes`: si una ya lo mandó, no sale de nuevo. Así no lo repiten las recuperaciones, una
+  corrida que se vuelve a cerrar ni una segunda corrida completa del mismo día.
+- **De respaldo, la pasada de control** (`MONITOR_CRON`) corre igual todos los días: vuelve a mirar
+  el día con los folletos y los precios de tienda aprobados después de la corrida. Si el resumen
+  todavía no salió, lo manda ella y dice por qué: la corrida del día no terminó, no hay corrida, o
+  el envío al cerrarla falló. Si ya salió, la pasada corre en silencio (solo las reglas "al
+  momento" avisan).
+- Solo cuenta como mandado si Telegram lo recibió. Sin Telegram configurado no se anota nunca, y
+  cada intento queda en el log.
+- Si la corrida cierra después de la pasada de control (que ya mandó el resumen diciendo que no
+  terminó), no sale otro: se ve en Publicación.
 
 ## Las reglas
 
@@ -41,7 +67,7 @@ cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
 | Regla (`rule_id`) | Qué marca | Aviso |
 | --- | --- | --- |
 | **Captura** | | |
-| Día sin cerrar o sin publicar (`day_not_closed`) | A la hora del resumen, la corrida del día sigue abierta, cerró sin publicar o no existe. Solo en la pasada del resumen | Al momento, critical |
+| Día sin cerrar o sin publicar (`day_not_closed`) | En la pasada de control, la corrida del día sigue abierta, cerró sin publicar o no existe. Solo en esa pasada (y no cuenta en el resumen que sale al cerrar la corrida, donde todavía tendría el veredicto del día anterior) | Al momento, critical |
 | Precios basura en una cadena (`price_garbage`) | Muchas filas de una cadena reescritas como sin stock por la limpieza de anómalos (`raw_data.priceSuspect`, `src/shared/priceAnomaly.ts`): la web cambió algo. Crea la alerta `price_anomaly` | Al momento |
 | Promociones bancarias en cero (`bank_promos_zero`) | Un proveedor de `promo_providers` con promociones guardadas y ninguna activa. Solo en las pasadas del día, no hacia atrás | Al momento |
 | **Faltantes y listado** | | |
@@ -111,7 +137,8 @@ palabras (`reason`), el primer y el último día, y cuántos días se vio.
 
 - **Telegram, al momento:** solo las reglas marcadas así, cuando abre la alerta de su regla y cadena
   con un hallazgo nuevo.
-- **Telegram, un resumen por día:** en la pasada de las 10:00. Primero las cuentas por regla y por
+- **Telegram, un resumen por día:** apenas cierra la corrida principal o, si no salió entonces, en
+  la pasada de control de las 10:00 (ver "El resumen" arriba). Primero las cuentas por regla y por
   cadena (los nuevos y los que siguen abiertos), después ejemplos de los nuevos. Sale todos los días,
   aunque no haya nada: si un día no llega, el servidor o el orquestador están caídos. Va con
   severidad `warning`, porque con `TELEGRAM_MIN_SEVERITY` por defecto lo `info` no llega. Avisa

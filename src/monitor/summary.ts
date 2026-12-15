@@ -1,15 +1,19 @@
 /**
  * Text of the daily monitoring summary (Telegram).
  *
- * It goes out every day, with or without findings: if it does not arrive,
- * the server or the orchestrator is down. It lists the live findings by rule
- * and chain, new ones first, and says when a pass of the day did not run.
+ * It goes out once a day, with or without findings, right after the day's
+ * main run closes, so the review has as much time as possible before the
+ * client's extraction. If it had not gone out by the control pass
+ * (MONITOR_CRON), that pass sends it and says why: the run did not finish or
+ * the send after the run failed. If it does not arrive, the server or the
+ * orchestrator is down. It lists the live findings by rule and chain, new
+ * ones first, and says when a pass of the day did not run.
  *
  * PURE module: pass.ts loads the data and sends it.
  */
 
 import { MONITOR_RULES, type MonitorRule } from './rules.js';
-import type { RunInfo } from './types.js';
+import type { RunInfo, SummaryTrigger } from './types.js';
 
 /** Telegram allows 4096 characters; the title and the markup take the rest. */
 export const SUMMARY_MAX_CHARS = 3500;
@@ -39,6 +43,8 @@ export interface SummaryInput {
   chainName(id: string): string;
   /** Passes of the day, newest first, this one included. */
   passes: SummaryPass[];
+  /** What sends it: right after the main run, the control pass, or by hand. */
+  trigger: SummaryTrigger;
   /** Set when this pass failed: the summary says the monitoring did not run. */
   failure: string | null;
   dayRuns: RunInfo[] | null;
@@ -56,6 +62,23 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
+/** Whether the day's main run (not a recovery) closed. Unknown counts as closed. */
+function mainRunClosed(runs: RunInfo[] | null): boolean {
+  return runs === null || runs.some((r) => !r.isRecovery && r.status === 'completed');
+}
+
+/** Why the control pass sends the summary instead of the close of the run. */
+function lateLine(runs: RunInfo[] | null): string {
+  const main = (runs ?? []).filter((r) => !r.isRecovery);
+  if (runs !== null && main.length === 0) {
+    return '⚠️ No hay corrida del día: el resumen sale con la pasada de control.';
+  }
+  if (!mainRunClosed(runs)) {
+    return '⚠️ La corrida del día no terminó: el resumen sale con la pasada de control, sin esperarla.';
+  }
+  return '⚠️ El resumen no salió al cerrar la corrida: sale con la pasada de control.';
+}
+
 function runLine(runs: RunInfo[] | null): string | null {
   if (runs === null) return null;
   const main = runs.filter((r) => !r.isRecovery);
@@ -67,22 +90,37 @@ function runLine(runs: RunInfo[] | null): string | null {
 
 export function buildSummaryMessage(input: SummaryInput): { title: string; body: string } {
   const rules = input.rules ?? MONITOR_RULES;
-  const open = input.findings.filter((f) => f.status === 'open');
-  const dismissed = input.findings.filter((f) => f.status === 'dismissed').length;
+  // Right after the run, the rules only the control pass evaluates (the day
+  // not closed) still carry the previous day's verdict: leave them out.
+  const notYet = new Set(
+    input.trigger === 'run' ? rules.filter((r) => !r.meta.phases.includes('run')).map((r) => r.meta.id) : [],
+  );
+  const findings = input.findings.filter((f) => !notYet.has(f.rule_id));
+  const open = findings.filter((f) => f.status === 'open');
+  const dismissed = findings.filter((f) => f.status === 'dismissed').length;
   const freshCount = open.filter((f) => f.first_day === input.day).length;
   const title = `Monitoreo del ${shortDay(input.day)}: ${freshCount} nuevos, ${open.length} abiertos`;
 
   const lines: string[] = [];
   lines.push(`Nuevos hoy: ${freshCount}. Abiertos: ${open.length}. Descartados ("Está bien"): ${dismissed}.`);
+  const late = input.trigger === 'cron' ? lateLine(input.dayRuns) : null;
   const runs = runLine(input.dayRuns);
-  if (runs) lines.push(runs);
+  // When the run did not close, the late line already says how it is.
+  if (runs && !(late && !mainRunClosed(input.dayRuns))) lines.push(runs);
 
-  if (input.failure) lines.push(`⚠️ El monitoreo no corrió: ${clip(input.failure, 200)}`);
-  const runPasses = input.passes.filter((p) => p.phase === 'run');
-  if (runPasses.length === 0) {
-    lines.push('⚠️ No hubo pasada del monitoreo al cerrar la corrida.');
-  } else if (runPasses[0]!.status === 'failed') {
-    lines.push(`⚠️ La pasada al cerrar la corrida falló: ${clip(runPasses[0]!.error ?? 'sin detalle', 200)}`);
+  if (input.trigger === 'run') {
+    // This pass is the one at the close of the run.
+    if (input.failure) lines.push(`⚠️ La pasada al cerrar la corrida falló: ${clip(input.failure, 200)}`);
+  } else {
+    if (late) lines.push(late);
+    if (input.failure) lines.push(`⚠️ El monitoreo no corrió: ${clip(input.failure, 200)}`);
+    const runPasses = input.passes.filter((p) => p.phase === 'run');
+    if (runPasses.length === 0) {
+      // A run that did not close had no pass yet: the line above says so.
+      if (mainRunClosed(input.dayRuns)) lines.push('⚠️ No hubo pasada del monitoreo al cerrar la corrida.');
+    } else if (runPasses[0]!.status === 'failed') {
+      lines.push(`⚠️ La pasada al cerrar la corrida falló: ${clip(runPasses[0]!.error ?? 'sin detalle', 200)}`);
+    }
   }
 
   const byRule = (list: SummaryFinding[]) =>

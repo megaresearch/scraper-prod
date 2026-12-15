@@ -75,14 +75,17 @@ const EnvSchema = z.object({
 
   // Monitoring (src/monitor/, docs/MONITOREO.md): data-quality rules over what
   // the client receives. A pass runs when each run is finalized, after its
-  // incidents, and another on MONITOR_CRON, before the client's 10:30
-  // extraction; that one sends the daily summary. Enabled by default so
-  // deploying the code turns it on; 'false' turns both passes off.
+  // incidents; after the day's main run it sends the daily summary. Another,
+  // the control pass, runs on MONITOR_CRON, before the client's 10:30
+  // extraction; it sends the summary only if it had not gone out that day.
+  // Enabled by default so deploying the code turns it on; 'false' turns both
+  // passes and the summary off.
   MONITOR_ENABLED: z
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
-  // Evaluated in TZ. Default 10:00, with margin before the 10:30 extraction.
+  // Control pass, evaluated in TZ. Default 10:00, with margin before the 10:30
+  // extraction. It is also the summary's fallback time.
   MONITOR_CRON: z.string().default('0 10 * * *'),
 
   // Observability

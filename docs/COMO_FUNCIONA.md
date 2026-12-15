@@ -48,7 +48,8 @@ Zona horaria: `America/Argentina/Buenos_Aires` (`TZ`). Los horarios de abajo son
 | Enseguida, en el mismo disparo | Chequeo de folletos. Primero un control de salud (config apagada, revistas trabadas en `processing`). Después el descubrimiento, que es barato: si el folleto no cambió, no hay costo de IA. Si cambió, visión + matching, con tope de 20 minutos para no colgar el orchestrator. | `REVISTA_ENABLED`, `OPENAI_API_KEY`, `src/revistas/pipeline.ts` |
 | 11:00 y 16:00 | Chequeo de folletos extra, mismas tres cadenas y mismo pipeline, sin corrida asociada. Makro sube sus folletos (sobre todo los de finde) después de las 06:00; sin esto entraban recién al día siguiente o con “Traer”. Si el de las 06:00 sigue corriendo, el tick se saltea. Vacío = apagado. | `REVISTA_CHECK_CRON` |
 | Después del chequeo de las 06:00 | Marcadores “fantasma” para productos que el sistema ya sabe que no va a encontrar. | `src/orchestrator/phantomMarkers.ts` |
-| Cada 1 minuto | El finalizer mira las corridas `running`. Cuando cada producto tiene un resultado final (o pasaron 6 horas), escribe stats (también por cadena, en `metadata.stats_by_supermarket`), evalúa incidentes (Telegram solo si la cadena está realmente rota y una sola vez por incidente: ver [INCIDENTES.md](./INCIDENTES.md)), actualiza el health de la cadena y corre la supresión de precios anómalos. La corrida queda en `pending_review`. | `src/orchestrator/finalize.ts` |
+| Cada 1 minuto | El finalizer mira las corridas `running`. Cuando cada producto tiene un resultado final (o pasaron 6 horas), escribe stats (también por cadena, en `metadata.stats_by_supermarket`), evalúa incidentes (Telegram solo si la cadena está realmente rota y una sola vez por incidente: ver [INCIDENTES.md](./INCIDENTES.md)), actualiza el health de la cadena y corre la supresión de precios anómalos. Al final corre el monitoreo sobre los precios del día ([MONITOREO.md](./MONITOREO.md)). La corrida queda en `pending_review`. | `src/orchestrator/finalize.ts` |
+| Todos los días 10:00 | Monitoreo sobre lo que el cliente recibe ese día, antes de su extracción de las 10:30, y resumen diario por Telegram (sale aunque no haya hallazgos). | `MONITOR_CRON`, `src/monitor/pass.ts` |
 | Domingos 02:00 | Barrido de cobertura: vuelve a buscar EANs del catálogo que esa cadena todavía no tiene, por si volvieron a stock. | `SWEEP_CRON` |
 | Lunes 05:00 | Corrida semanal de promos bancarias, si `PROMOS_ENABLED` no está en `false`. | `PROMOS_CRON` |
 
@@ -109,6 +110,7 @@ src/instore/        relevamiento
 src/promos/         bancos y tarjetas
 src/api/            HTTP
 src/alerts/         alertas + Telegram
+src/monitor/        monitoreo: reglas de calidad del dato, hallazgos, resumen diario
 scripts/setup-db.ts el seed de cadenas (id, zona, is_active, config de revista/tienda)
 ```
 

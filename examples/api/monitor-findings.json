@@ -1,0 +1,149 @@
+{
+  "data": {
+    "day": "2026-11-20",
+    "run_id": null,
+    "rules_version": "1.efce8ec9",
+    "passes": [
+      {
+        "id": "5b0d1c52-6a1e-4f43-9a51-0c2f7c1d9e10",
+        "phase": "summary",
+        "status": "ok",
+        "scrape_run_id": null,
+        "rules_version": "1.efce8ec9",
+        "error": null,
+        "started_at": "2026-11-20T13:00:00.412Z",
+        "finished_at": "2026-11-20T13:00:16.981Z"
+      },
+      {
+        "id": "0f6e2a8b-3c4d-4e5f-8a9b-1c2d3e4f5a6b",
+        "phase": "run",
+        "status": "ok",
+        "scrape_run_id": "8d2f4c1a-7b3e-4a5d-9c6f-2e1b0a9d8c7f",
+        "rules_version": "1.efce8ec9",
+        "error": null,
+        "started_at": "2026-11-20T10:41:03.120Z",
+        "finished_at": "2026-11-20T10:41:18.344Z"
+      }
+    ],
+    "counts": { "total": 3, "new": 2, "open": 2, "dismissed": 1, "resolved": 0 },
+    "groups": [
+      {
+        "rule": {
+          "id": "name_mismatch",
+          "title": "Nombre que no coincide",
+          "group": "listado",
+          "description": "El nombre en la cadena no trae la marca del listado, o su tamaño no es el del formato del listado.",
+          "request": "#4 y #8",
+          "notify": "summary",
+          "severity": "info"
+        },
+        "counts": { "total": 1, "new": 1, "open": 1, "dismissed": 0, "resolved": 0 },
+        "findings": [
+          {
+            "id": "4d50e7e0-09eb-4641-9eda-19465f7fc312",
+            "rule_id": "name_mismatch",
+            "supermarket_id": "maxiconsumo",
+            "supermarket_name": "Maxiconsumo",
+            "product_id": "9b26df4a-e011-49b9-8d03-cd17156bbccc",
+            "ean": "7700000000035",
+            "subject_key": "9b26df4a-e011-49b9-8d03-cd17156bbccc",
+            "subject_label": "LAVANDINAS REG MARCA 1L",
+            "reason": "El nombre en la cadena (\"Aromatizador lavanda repuesto 220 cc.\") no dice la marca MARCA, y dice 220 ml y el listado 1 L.",
+            "evidence": {
+              "name": "Aromatizador lavanda repuesto 220 cc.",
+              "rows": 1,
+              "name_sizes": ["220 ml"],
+              "snapshot_id": 123456,
+              "brand_missing": true,
+              "listado_brand": "MARCA",
+              "size_mismatch": true,
+              "listado_format": "1L"
+            },
+            "status": "open",
+            "is_new": true,
+            "first_day": "2026-11-20",
+            "last_day": "2026-11-20",
+            "days_count": 1,
+            "rules_version": "1.efce8ec9",
+            "resolved_day": null,
+            "dismissed_reason": null,
+            "dismissed_by": null,
+            "dismissed_at": null,
+            "link": { "product_id": "9b26df4a-e011-49b9-8d03-cd17156bbccc", "supermarket_id": "maxiconsumo" }
+          }
+        ]
+      },
+      {
+        "rule": {
+          "id": "duplicate_mappings",
+          "title": "Dos mapeos",
+          "group": "repetidas",
+          "description": "Dos mapeos web activos del mismo producto en una cadena, mientras no esté la restricción de 2.3.",
+          "request": "#3",
+          "notify": "summary",
+          "severity": "info"
+        },
+        "counts": { "total": 2, "new": 1, "open": 1, "dismissed": 1, "resolved": 0 },
+        "findings": [
+          {
+            "id": "a1c3e5f7-2b4d-4f6a-8c0e-1a3c5e7f9b2d",
+            "rule_id": "duplicate_mappings",
+            "supermarket_id": "maxiconsumo",
+            "supermarket_name": "Maxiconsumo",
+            "product_id": "3f1e2d4c-5b6a-4798-8a9b-0c1d2e3f4a5b",
+            "ean": "7700000000028",
+            "subject_key": "3f1e2d4c-5b6a-4798-8a9b-0c1d2e3f4a5b",
+            "subject_label": "ESPONJAS MARCA CUADRICULADA",
+            "reason": "2 mapeos web activos del mismo producto: 1111, 2222.",
+            "evidence": {
+              "mappings": [
+                { "id": "6c5b4a39-2817-4f6e-9d0c-1b2a3c4d5e6f", "external_id": "1111", "url": "https://www.example.com/p/1111" },
+                { "id": "7d6c5b4a-3928-4170-8e1d-2c3b4d5e6f70", "external_id": "2222", "url": "https://www.example.com/p/2222" }
+              ]
+            },
+            "status": "open",
+            "is_new": true,
+            "first_day": "2026-11-20",
+            "last_day": "2026-11-20",
+            "days_count": 1,
+            "rules_version": "1.efce8ec9",
+            "resolved_day": null,
+            "dismissed_reason": null,
+            "dismissed_by": null,
+            "dismissed_at": null,
+            "link": { "product_id": "3f1e2d4c-5b6a-4798-8a9b-0c1d2e3f4a5b", "supermarket_id": "maxiconsumo" }
+          },
+          {
+            "id": "b2d4f6a8-3c5e-4071-9d1f-2b4d6f8a0c3e",
+            "rule_id": "duplicate_mappings",
+            "supermarket_id": "la-coope",
+            "supermarket_name": "La Coope en Casa",
+            "product_id": "4a2f3e5d-6c7b-48a9-9bac-1d2e3f4a5b6c",
+            "ean": "7700000000011",
+            "subject_key": "4a2f3e5d-6c7b-48a9-9bac-1d2e3f4a5b6c",
+            "subject_label": "CANASTAS MARCA 27.5G",
+            "reason": "2 mapeos web activos del mismo producto: 3333, 4444.",
+            "evidence": {
+              "mappings": [
+                { "id": "8e7d6c5b-4a39-4281-9f2e-3d4c5e6f7081", "external_id": "3333", "url": "https://www.example.com/p/3333" },
+                { "id": "9f8e7d6c-5b4a-4392-a03f-4e5d6f708192", "external_id": "4444", "url": "https://www.example.com/p/4444" }
+              ]
+            },
+            "status": "dismissed",
+            "is_new": false,
+            "first_day": "2026-11-14",
+            "last_day": "2026-11-20",
+            "days_count": 7,
+            "rules_version": "1.efce8ec9",
+            "resolved_day": null,
+            "dismissed_reason": "Son dos presentaciones distintas en la web",
+            "dismissed_by": "panel",
+            "dismissed_at": "2026-11-18T11:02:40.000Z",
+            "link": { "product_id": "4a2f3e5d-6c7b-48a9-9bac-1d2e3f4a5b6c", "supermarket_id": "la-coope" }
+          }
+        ]
+      }
+    ]
+  },
+  "meta": { "ts": "2026-11-20T13:05:00.000Z" }
+}

@@ -11,6 +11,7 @@ A Node/TypeScript backend service that scrapes 100+ products across 30+ supermar
 - `**README.md**` — human entry point. Start here if you inherited the repo.
 - `**docs/COMO_FUNCIONA.md**` — how the system actually runs today (daily timeline, the three price sources, the publish gate, which older docs lag the code).
 - `**docs/INCIDENTES.md**` — when Telegram pings (only really-broken chains: down / blocked / sharp drop vs baseline, once per incident, auto-resolved) and the **playbook to fix the open incidents** (`npm run incidents` lists them with evidence: error counts, sample failing URLs). Read this when asked to "revisar los incidentes".
+- `**docs/MONITOREO.md**` — the **data-quality monitoring** (`src/monitor/`, migration 044): pure rules (promo de tarjeta en Promoción_1, nombre que no coincide, faltantes, dos mapeos…) run when each run is finalized and again before the client's 10:30 extraction (`MONITOR_CRON`, sends the daily Telegram summary); findings in `monitor_findings`, one alert per rule and chain (`monitor:<rule>:<chain>`), "Está bien" dismissals and the backfill script. Read this before touching a rule or its thresholds (`src/monitor/thresholds.ts`).
 - `**docs/CADENAS.md**` — one operational card per supermarket (stack, where the price comes from, failure modes we already hit, env/config). Open this when a chain breaks. Update the card in the same change if you change that adapter's behavior.
 - `**plan.md**` — canonical design doc (architecture, full DB schema, all key decisions, phase plan). If anything in this file conflicts with `plan.md`, `plan.md` wins; update it. The phase checklist in §10 lags production; `docs/COMO_FUNCIONA.md` is the current-behavior summary.
 - `**API.md**` — external-facing REST API reference (auth, endpoints, TypeScript types, response shapes, UI workflows). The source of truth for API consumers (frontend, partners). Keep it in sync when changing routes.
@@ -111,6 +112,13 @@ scraper/
     │   ├── policy.ts                  ← pure incident rules (down / blocked / drop), unit-tested
     │   ├── incidents.ts               ← fingerprint dedupe: open / refresh / escalate / auto-resolve
     │   └── aggregate.ts               ← per-chain run stats (paged, merged with recovery runs) → policy → incidents
+    ├── monitor/                       ← data-quality monitoring, see docs/MONITOREO.md
+    │   ├── rules.ts / match.ts        ← pure rules (one test each) and name/size matching
+    │   ├── thresholds.ts              ← every threshold; hashed into the rules version
+    │   ├── load.ts                    ← one day of the client view + raw snapshots + history
+    │   ├── store.ts / alerts.ts       ← monitor_findings lifecycle; one alert per rule and chain
+    │   ├── pass.ts                    ← run pass (finalize) and summary pass (MONITOR_CRON)
+    │   └── summary.ts                 ← the daily Telegram summary text
     ├── ingest/
     │   ├── index.ts                   ← detect supermarket + ensure rows + optional first scrape (used by scripts AND POST /v1/products); accepts a forced `ean`
     │   └── bindEan.ts                 ← bind an EAN-less mapping to the canonical master (merge + enrich; heals blank export columns)
@@ -171,6 +179,7 @@ scraper/
             ├── runs.ts                ← list, detail with breakdown
             ├── priceHistory.ts        ← GET /v1/price-history: daily series as the client receives it, with the price rules marked (panel)
             ├── alerts.ts              ← list, PATCH (ack/resolve)
+            ├── monitor.ts             ← monitoring findings by day/run, "Está bien" dismissal, rule stats
             ├── revistas.ts            ← magazine review UI (/v1/revistas/*)
             └── inStore.ts             ← in-store price entry (/v1/in-store/*): supermarkets, lookup, visits, photos, entries (create/edit), review (full-access: pending, export, outliers, approve)
 ```
@@ -195,6 +204,7 @@ scraper/
 | `npm run orchestrator:run-now`    | Run a one-shot daily scrape immediately (needs Redis) | Manual trigger, e.g., backfill                         |
 | `npx tsx --env-file=.env scripts/import-price-list.ts "<file.xlsx>" [--dry-run]` | Import the client's Price List (EDP target price per EAN per channel) into `price_targets`; fills `PRECIO_TGT_SPM` / `PRECIO_TGT_MAY` in the export | Every time the client sends a new/updated price list. Idempotent upsert. NB: use `npx tsx` directly — PowerShell drops `--` in `npm run … -- <flags>` |
 | `npx tsx --env-file=.env scripts/scan-price-anomalies.ts [--date=YYYY-MM-DD] [--threshold=0.35] [--xlsx]` | Read-only scan for bogus low prices (out-of-stock sentinels the site reports as *available*). Flags rows whose price is a tiny fraction of the same-EAN cross-store median (or the mapping's own recent median). | Before approving a day — catches VTEX-style OOS-low-price leaks that have no availability flag. NB: use `npx tsx` directly — PowerShell drops `--` in `npm run … -- <flags>` |
+| `npx tsx --env-file=.env scripts/monitor-backfill.ts --from=YYYY-MM-DD --to=YYYY-MM-DD [--rules=a,b] [--show=<rule>\|all] [--ean=<ean>] [--apply]` (`npm run monitor:backfill`) | The monitoring over past days, without notifying: dry run prints findings by rule and chain; `--apply` stores them as the daily passes would (`docs/MONITOREO.md`) | Tuning a threshold, or reviewing corrected history. NB: use `npx tsx` directly — PowerShell drops `--` in `npm run … -- <flags>` |
 | `npx tsx --env-file=.env scripts/backfill-coto-promos.ts [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]` | Retroactively recompute Coto discount columns (`offer_price_1/2`, `promotion_1/2`, `unit_discount`, `promotions`) on already-scraped `ok` snapshots from the stored `raw_data.attributes` — no re-scrape. Dry-run by default; only changed rows are written. | One-time cleanup after the Coto discount-parsing fix, so past days' exports show the discounts too. NB: use `npx tsx` directly — PowerShell drops `--` in `npm run … -- <flags>` |
 | `npm run apikey:create -- <name> [--scope=in-store]` | Generate an API key, store hash, print plaintext once. `--scope` restricts it to matching routes (e.g. `in-store`) | Granting access to a new consumer (frontend, in-store app, etc.) |
 | `npm run typecheck`               | `tsc --noEmit`                                        | Always run before suggesting code is "done"            |

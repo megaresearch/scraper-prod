@@ -263,6 +263,49 @@ alerts (
   last_seen_at    timestamptz
   evidence        jsonb      -- error counts, sample failing URLs/messages, job_execution ids
 )
+-- Monitoring alerts reuse this table: one per rule and chain, fingerprint
+-- "monitor:<rule>:<chain|all>", type data_quality (price_anomaly for the
+-- garbage-prices rule). See monitor_findings below.
+
+-- Monitoring (migration 044; docs/MONITOREO.md, src/monitor/). Data-quality
+-- rules over what the client receives: a pass when each run is finalized
+-- (after the incidents, before publishing, on client_base_preview), another
+-- on MONITOR_CRON before the 10:30 extraction (it sends the daily Telegram
+-- summary), and backfill passes by hand (scripts/monitor-backfill.ts). The
+-- rules are pure (src/monitor/rules.ts), their thresholds live in
+-- src/monitor/thresholds.ts, and each finding stores the rules version.
+-- Best-effort: a failed pass never blocks the run or publishing.
+monitor_passes (
+  id              uuid PK
+  day             date       -- the evaluated day
+  phase           text       -- "run" | "summary" | "backfill"
+  scrape_run_id   uuid FK    -- the run of a 'run' pass
+  rules_version   text
+  status          text       -- "running" | "ok" | "failed"
+  error           text
+  stats           jsonb      -- evaluated/skipped rules, found/opened/reopened/resolved
+  started_at, finished_at  timestamptz
+)
+monitor_findings (
+  id              uuid PK
+  rule_id         text       -- e.g. "card_in_promo1", "name_mismatch"
+  supermarket_id  text FK    -- NULL when not about one chain (labels, providers, the run)
+  product_id      uuid FK, ean text
+  subject_key     text       -- product id, 'chain', 'daily-run', 'provider:<id>'
+  subject_label   text
+  status          text       -- "open" | "dismissed" ("Está bien") | "resolved"
+  reason          text       -- why, in words (Spanish)
+  evidence        jsonb      -- the values that fired it, latest day
+  rules_version   text
+  first_day, last_day  date; days_count int  -- a repeat adds a day, no new notice
+  first_pass_id, last_pass_id uuid FK; last_run_id uuid FK
+  created_at, last_seen_at, resolved_at timestamptz; resolved_day date
+  dismissed_reason, dismissed_by text; dismissed_at timestamptz
+)
+-- One live finding per rule, chain and subject (unique index where
+-- resolved_at IS NULL). A pass that evaluates a rule and no longer finds one
+-- resolves it; found again within reopenWithinDays it reopens, dismissal
+-- included. Served by /v1/monitor/* (API.md, Monitoring).
 
 -- API access keys
 api_keys (
@@ -1041,6 +1084,10 @@ TZ=America/Argentina/Buenos_Aires
 # Bank/card promotions (Phase 7 — see docs/BANK_PROMOS.md)
 PROMOS_ENABLED=false            # master switch (default off until live)
 PROMOS_CRON=0 5 * * 1           # weekly, Mondays 05:00 (TZ above)
+
+# Monitoring (docs/MONITOREO.md)
+MONITOR_ENABLED=true            # both passes and the daily summary
+MONITOR_CRON=0 10 * * *         # summary pass, before the 10:30 extraction (TZ above)
 ```
 
 All loaded and validated by `src/shared/env.ts` using zod. Process exits at startup if anything required is missing.

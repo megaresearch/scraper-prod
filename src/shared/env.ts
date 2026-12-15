@@ -73,6 +73,18 @@ const EnvSchema = z.object({
   // Weekly cron for the promos check (evaluated in TZ). Default: Mondays 05:00.
   PROMOS_CRON: z.string().default('0 5 * * 1'),
 
+  // Monitoring (src/monitor/, docs/MONITOREO.md): data-quality rules over what
+  // the client receives. A pass runs when each run is finalized, after its
+  // incidents, and another on MONITOR_CRON, before the client's 10:30
+  // extraction; that one sends the daily summary. Enabled by default so
+  // deploying the code turns it on; 'false' turns both passes off.
+  MONITOR_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Evaluated in TZ. Default 10:00, with margin before the 10:30 extraction.
+  MONITOR_CRON: z.string().default('0 10 * * *'),
+
   // Observability
   SENTRY_DSN: z.string().optional().default(''),
 

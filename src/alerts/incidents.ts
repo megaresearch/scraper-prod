@@ -97,9 +97,14 @@ async function touch(existing: LiveIncident, args: RaiseIncidentArgs): Promise<R
 
 /**
  * Resolve the live incident for this fingerprint, if any, and post a silent
- * Telegram note. Returns whether something was resolved.
+ * Telegram note (unless `silent`: an incident that never reached Telegram
+ * should not close there either). Returns whether something was resolved.
  */
-export async function resolveIncident(fingerprint: string, note: string): Promise<boolean> {
+export async function resolveIncident(
+  fingerprint: string,
+  note: string,
+  opts: { silent?: boolean } = {},
+): Promise<boolean> {
   const existing = await findLive(fingerprint);
   if (!existing) return false;
 
@@ -108,6 +113,11 @@ export async function resolveIncident(fingerprint: string, note: string): Promis
     .update({ status: 'resolved', resolved_at: new Date().toISOString() })
     .eq('id', existing.id);
   if (error) throw error;
+
+  if (opts.silent) {
+    logger.info({ alertId: existing.id, fingerprint }, 'incident auto-resolved (silent)');
+    return true;
+  }
 
   const days = Math.max(
     1,

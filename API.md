@@ -276,7 +276,8 @@ export type AlertType =
   | 'auth_required'
   | 'product_not_found'
   | 'price_missing'
-  | 'price_anomaly'
+  | 'price_anomaly'             // monitoring: "Precios basura"
+  | 'data_quality'              // monitoring: every other rule (see Monitoring)
   | 'stock_change';
 
 export type PromotionType =
@@ -1792,7 +1793,8 @@ List alerts.
 | `supermarket_degraded`, `supermarket_unstable`, `selector_broken`, `rate_limited`, `auth_required` | Legacy per-run alerts, no longer emitted (historical rows only) |
 | `product_not_found` | Individual product gone (HTTP 404) |
 | `price_missing` | Page loaded but price couldn't be parsed |
-| `price_anomaly` | Price changed >50% overnight *(reserved, not yet emitted)* |
+| `price_anomaly` | Monitoring rule "Precios basura": many prices of a chain rewritten as out of stock by the anomaly cleanup (`monitor:price_garbage:<chain>`) |
+| `data_quality` | Any other monitoring rule: one alert per rule and chain (`monitor:<rule>:<chain>`, `all` when not about one chain), resolved when its findings resolve or are dismissed. See [Monitoring](#monitoring) |
 | `stock_change` | Stock status flipped *(reserved, not yet emitted)* |
 
 ---
@@ -1818,6 +1820,133 @@ The full updated alert (same shape as list items above). `resolved_at` is set au
 #### Errors
 - `400 INVALID_REQUEST` — `status` not in `{ "acknowledged", "resolved" }`
 - `404 NOT_FOUND`
+
+---
+
+## Monitoring
+
+Data-quality findings of the monitoring (`src/monitor/`, rules in [`docs/MONITOREO.md`](./docs/MONITOREO.md)), for the "Controles del día" box in Publicación. A pass runs when each run closes and again before the client's 10:30 extraction; each finding is one rule × chain × subject (usually a product) and lives across days: `first_day`…`last_day`, `days_count`. Statuses: `open`, `dismissed` ("Está bien": still found, no longer notifies) and `resolved` (the rule stopped finding it). Full-access keys only (scoped keys are rejected by their prefix).
+
+### `GET /v1/monitor/findings`
+
+The findings present on a day (`first_day ≤ day ≤ last_day`), with their current status, grouped by rule in the rules' order. In each group the day's new findings come first.
+
+#### Query
+
+| Param | Type | Description |
+|---|---|---|
+| `day` | `YYYY-MM-DD` | Default: today in Buenos Aires |
+| `run_id` | uuid | Instead of `day`: the run's day (UTC date of `started_at`). `400` if both are given and differ; `404` if the run does not exist |
+| `status` | `"open"` \| `"dismissed"` \| `"resolved"` | |
+| `rule` | string | A rule id (`GET /v1/monitor/rules`) |
+| `supermarket` | string | A supermarket id |
+
+#### Response — 200
+
+```ts
+{
+  day: string;
+  run_id: string | null;
+  rules_version: string;            // version of the rules deployed now
+  passes: Array<{                    // passes over the day, newest first
+    id: string;
+    phase: 'run' | 'summary' | 'backfill';
+    status: 'running' | 'ok' | 'failed';
+    scrape_run_id: string | null;
+    rules_version: string;
+    error: string | null;
+    started_at: string;
+    finished_at: string | null;
+  }>;
+  counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
+  groups: Array<{
+    rule: { id: string; title: string; group: string; description: string; request: string;
+            notify: 'immediate' | 'summary'; severity: 'info' | 'warning' | 'critical' };
+    counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
+    findings: MonitorFinding[];
+  }>;
+}
+
+interface MonitorFinding {
+  id: string;
+  rule_id: string;
+  supermarket_id: string | null;     // null: not about one chain (labels, a bank provider, the run)
+  supermarket_name: string | null;
+  product_id: string | null;
+  ean: string | null;
+  subject_key: string;               // product id, 'chain', 'daily-run', 'provider:<id>'…
+  subject_label: string | null;      // product or subject name
+  reason: string;                    // why, in words (Spanish)
+  evidence: Record<string, unknown>; // the values that fired it (latest day)
+  status: 'open' | 'dismissed' | 'resolved';
+  is_new: boolean;                   // first_day === the requested day
+  first_day: string;
+  last_day: string;
+  days_count: number;
+  rules_version: string;             // version that marked it last
+  resolved_day: string | null;
+  dismissed_reason: string | null;
+  dismissed_by: string | null;       // API key name
+  dismissed_at: string | null;
+  link: { product_id: string; supermarket_id: string | null } | null; // product history
+}
+```
+
+Fixture: [`examples/api/monitor-findings.json`](./examples/api/monitor-findings.json).
+
+### `GET /v1/monitor/findings/:id`
+
+One finding (`MonitorFinding`, with `is_new: false`) plus `rule` (the same rule object as above). `404` if it does not exist.
+
+### `POST /v1/monitor/findings/:id/dismiss`
+
+"Está bien": the finding stays live while the rule keeps finding it (it keeps adding days) but stops counting as open, so it does not notify again; when its rule and chain have nothing open left, their alert resolves. Idempotent: a dismissed finding is returned as is.
+
+#### Body
+
+```json
+{ "reason": "Son dos presentaciones distintas en la web" }
+```
+
+#### Response — 200
+
+The updated `MonitorFinding` ([`examples/api/monitor-dismiss.json`](./examples/api/monitor-dismiss.json)); `dismissed_by` is the API key's name.
+
+#### Errors
+- `400 INVALID_REQUEST` — empty `reason` (max 500 characters)
+- `404 NOT_FOUND`
+- `409 CONFLICT` — the finding is already resolved
+
+### `GET /v1/monitor/rules`
+
+The rule catalog, its thresholds (`src/monitor/thresholds.ts`) and, per rule, the findings opened in the window and how many were dismissed: a rule that is almost always dismissed needs tuning or turning off.
+
+#### Query
+
+| Param | Type | Description |
+|---|---|---|
+| `days` | int 1–365 | Window, counted back from today in Buenos Aires. Default 30 |
+
+#### Response — 200
+
+```ts
+{
+  rules_version: string;           // logic version + hash of rule ids and thresholds
+  logic_version: number;
+  thresholds: Record<string, unknown>;
+  window: { days: number; from: string; to: string };
+  rules: Array<{
+    id: string; title: string; group: string; description: string; request: string;
+    notify: 'immediate' | 'summary'; severity: 'info' | 'warning' | 'critical';
+    alert_type: 'data_quality' | 'price_anomaly';
+    phases: Array<'run' | 'summary' | 'backfill'>;
+    stats: { findings: number; open: number; dismissed: number; resolved: number;
+             dismissed_pct: number | null };  // null with no findings
+  }>;
+}
+```
+
+Fixture: [`examples/api/monitor-rules.json`](./examples/api/monitor-rules.json).
 
 ---
 

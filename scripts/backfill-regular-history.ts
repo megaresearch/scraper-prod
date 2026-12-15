@@ -1,0 +1,283 @@
+/**
+ * Decision 3 backwards: rows where the source showed only the offer get the
+ * chain's last regular of the previous 30 days, or the regular_missing flag.
+ * Same rules as the writers (src/shared/regularPolicy.ts):
+ *
+ *   - flyer rows (raw_data.source revista / revista-carry-forward) with a
+ *     single price;
+ *   - web rows of chains in WEB_REGULAR_POLICIES (Maxi Carrefour) under an
+ *     offer badge ("Folleto Maxi") without the struck price, or with a drop
+ *     of more than the policy's % and nothing else on the page.
+ *
+ * Each product is walked in date order, so a regular inferred for one row is
+ * never proof for a later one. Rows already flagged are left as they are.
+ * History before --from counts as proof but is not changed.
+ *
+ * Drops without a struck price are only applied with --drops. Looking back,
+ * many are lasting price cuts, not offers (on the dump of 2026-12-15: 1,009
+ * rows of 55 Maxi Carrefour products, a median of 16 days each), so by
+ * default they go to the log as `drop_candidate` for review and stay as
+ * they are. Going forward the worker flags them and the monitoring marks them.
+ *
+ * Every changed row goes to the change log (correcciones/), in a dry run too.
+ *
+ *   npx tsx --env-file=.env scripts/backfill-regular-history.ts [--chains=a,b] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
+ */
+import { db } from '../src/shared/db.js';
+import { flattenPromotions } from '../src/worker/promotions.js';
+import type { Promotion } from '../src/adapters/types.js';
+import {
+  REGULAR_LOOKBACK_DAYS,
+  WEB_REGULAR_POLICIES,
+  decideFlyerRegular,
+  decideWebRegular,
+  pickLastRegular,
+  type RegularCandidate,
+  type RegularDecision,
+} from '../src/shared/regularPolicy.js';
+import { openChangeLog } from './lib/changeLog.js';
+import { argVal, forEachLimit, withRetry } from './lib/retry.js';
+
+const apply = process.argv.includes('--apply');
+const includeDrops = process.argv.includes('--drops');
+const fromDate = argVal('from') ?? '2026-07-31';
+const toDate = argVal('to');
+const chains = (argVal('chains') ?? 'maxi-carrefour,makro,vital,rosental,maxicomodin')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const PAGE = 1000;
+const ID_CHUNK = 200;
+const UPDATE_CONCURRENCY = 8;
+const FLYER_SOURCES = new Set(['revista', 'revista-carry-forward']);
+
+interface Row {
+  id: number;
+  scraped_at: string;
+  status: string | null;
+  price: number | string | null;
+  list_price: number | string | null;
+  offer_price_1: number | string | null;
+  promotion_1: string | null;
+  promotions: unknown;
+  supermarket_product_id: string;
+  source: string | null;
+  rfh: unknown;
+  rm: unknown;
+}
+
+const COLS =
+  'id, scraped_at, status, price, list_price, offer_price_1, promotion_1, promotions, supermarket_product_id, source:raw_data->>source, rfh:raw_data->regular_from_history, rm:raw_data->regular_missing';
+
+const num = (v: number | string | null): number | null => {
+  if (v == null) return null;
+  const x = Number(v);
+  return Number.isFinite(x) ? x : null;
+};
+
+function asCandidate(row: Row): RegularCandidate {
+  const raw: Record<string, unknown> = {};
+  if (row.source) raw.source = row.source;
+  if (row.rfh != null) raw.regular_from_history = row.rfh;
+  if (row.rm === true) raw.regular_missing = true;
+  return {
+    id: row.id,
+    scraped_at: row.scraped_at,
+    status: row.status,
+    price: row.price,
+    list_price: row.list_price,
+    promotion_1: row.promotion_1,
+    raw_data: raw,
+  };
+}
+
+interface Change {
+  row: Row;
+  chain: string;
+  ean: string | null;
+  decision: Exclude<RegularDecision, { kind: 'as_scraped' }>;
+  listPrice: number | null;
+  offerPrice1: number | null;
+}
+
+async function loadChain(chain: string): Promise<{ rows: Row[]; productBySp: Map<string, { product: string; ean: string | null }> }> {
+  const maps: Array<{ id: string; product_id: string; products: { ean: string | null } | null }> = [];
+  for (let from = 0; ; from += PAGE) {
+    const data = await withRetry(`mappings ${chain}`, () =>
+      db
+        .from('supermarket_products')
+        .select('id, product_id, products(ean)')
+        .eq('supermarket_id', chain)
+        .eq('is_active', true)
+        .order('id', { ascending: true })
+        .range(from, from + PAGE - 1),
+    );
+    maps.push(...((data ?? []) as unknown as typeof maps));
+    if (!data || data.length < PAGE) break;
+  }
+  const productBySp = new Map(maps.map((m) => [m.id, { product: m.product_id, ean: m.products?.ean ?? null }]));
+  const since = new Date(Date.parse(`${fromDate}T00:00:00Z`) - REGULAR_LOOKBACK_DAYS * 86_400_000).toISOString();
+  const rows: Row[] = [];
+  for (let i = 0; i < maps.length; i += ID_CHUNK) {
+    const ids = maps.slice(i, i + ID_CHUNK).map((m) => m.id);
+    let lastId = 0;
+    for (;;) {
+      const data = (await withRetry(`rows ${chain} ${i}`, () => {
+        let q = db
+          .from('price_snapshots')
+          .select(COLS)
+          .in('supermarket_product_id', ids)
+          .gt('id', lastId)
+          .gte('scraped_at', since)
+          .order('id', { ascending: true })
+          .limit(PAGE);
+        if (toDate) q = q.lte('scraped_at', `${toDate}T23:59:59.999Z`);
+        return q;
+      })) as unknown as Row[];
+      if (!data || data.length === 0) break;
+      rows.push(...data);
+      lastId = data[data.length - 1]!.id;
+      if (data.length < PAGE) break;
+    }
+  }
+  return { rows, productBySp };
+}
+
+function decide(chain: string, row: Row, history: ReturnType<typeof pickLastRegular>): Change['decision'] | null {
+  if (row.status !== 'ok' || row.rfh != null || row.rm === true) return null;
+  const price = num(row.price);
+  if (price === null || price <= 0) return null;
+  const listPrice = num(row.list_price);
+  let d: RegularDecision;
+  if (row.source && FLYER_SOURCES.has(row.source)) {
+    d = decideFlyerRegular({ selling: price, listPrice, history });
+  } else if (!row.source && WEB_REGULAR_POLICIES[chain]) {
+    const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
+    d = decideWebRegular({ price, listPrice, promotions, policy: WEB_REGULAR_POLICIES[chain]!, history });
+  } else {
+    return null;
+  }
+  return d.kind === 'as_scraped' ? null : d;
+}
+
+async function main(): Promise<void> {
+  const log = openChangeLog('backfill-regular-history', { apply });
+  console.log(`regular history backfill | ${chains.join(',')} | ${fromDate}..${toDate ?? 'now'} | ${apply ? 'APPLY' : 'dry-run'}`);
+  const stats: Record<string, Record<string, number>> = {};
+  const changes: Change[] = [];
+  const dropCandidates: Change[] = [];
+
+  for (const chain of chains) {
+    const { rows, productBySp } = await loadChain(chain);
+    const byProduct = new Map<string, Row[]>();
+    for (const row of rows) {
+      const p = productBySp.get(row.supermarket_product_id);
+      if (!p) continue;
+      const list = byProduct.get(p.product) ?? [];
+      list.push(row);
+      byProduct.set(p.product, list);
+    }
+    const s: Record<string, number> = (stats[chain] = {
+      rows: rows.length,
+      flyer_single_price: 0,
+      offer_badge: 0,
+      drop_without_struck: 0,
+      missing: 0,
+    });
+    for (const productRows of byProduct.values()) {
+      productRows.sort((a, b) => Date.parse(a.scraped_at) - Date.parse(b.scraped_at) || a.id - b.id);
+      const seen: RegularCandidate[] = [];
+      for (const row of productRows) {
+        const inWindow = row.scraped_at >= fromDate;
+        const history = pickLastRegular(seen, new Date(row.scraped_at));
+        const decision = inWindow ? decide(chain, row, history) : null;
+        if (decision && decision.kind === 'from_history' && decision.mark.reason === 'drop_without_struck' && !includeDrops) {
+          const sp = productBySp.get(row.supermarket_product_id);
+          dropCandidates.push({ row, chain, ean: sp?.ean ?? null, decision, listPrice: decision.listPrice, offerPrice1: null });
+          s.drop_candidates = (s.drop_candidates ?? 0) + 1;
+        } else if (decision) {
+          const price = num(row.price)!;
+          const listPrice = decision.kind === 'from_history' ? decision.listPrice : null;
+          let offerPrice1: number | null;
+          if (row.source && FLYER_SOURCES.has(row.source)) {
+            offerPrice1 = num(row.offer_price_1) ?? price;
+          } else {
+            const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
+            offerPrice1 = flattenPromotions(promotions, price, listPrice).offer_price_1;
+          }
+          const sp = productBySp.get(row.supermarket_product_id);
+          changes.push({ row, chain, ean: sp?.ean ?? null, decision, listPrice, offerPrice1 });
+          if (decision.kind === 'missing') s.missing = (s.missing ?? 0) + 1;
+          else s[decision.mark.reason] = (s[decision.mark.reason] ?? 0) + 1;
+          // From here on the row carries its flag, so it never proves a regular.
+          if (decision.kind === 'from_history') row.rfh = decision.mark;
+          else row.rm = true;
+        }
+        seen.push(asCandidate(row));
+      }
+    }
+    console.log(`${chain}: ${JSON.stringify(s)}`);
+  }
+
+  for (const c of dropCandidates) {
+    if (c.decision.kind !== 'from_history') continue;
+    log.write({
+      table: 'price_snapshots',
+      id: c.row.id,
+      before: { list_price: num(c.row.list_price), offer_price_1: num(c.row.offer_price_1) },
+      after: { unchanged: true, regular_if_offer: c.decision.listPrice },
+      reason: 'drop_candidate',
+      context: { chain: c.chain, ean: c.ean, scraped_at: c.row.scraped_at, price: num(c.row.price), regular_from: c.decision.mark.scraped_at },
+    });
+  }
+
+  for (const c of changes) {
+    const marks =
+      c.decision.kind === 'from_history' ? { regular_from_history: c.decision.mark } : { regular_missing: true };
+    log.write({
+      table: 'price_snapshots',
+      id: c.row.id,
+      before: { list_price: num(c.row.list_price), offer_price_1: num(c.row.offer_price_1) },
+      after: { list_price: c.listPrice, offer_price_1: c.offerPrice1, raw_data: marks },
+      reason: c.decision.kind === 'missing' ? 'regular_missing' : c.decision.mark.reason,
+      context: {
+        chain: c.chain,
+        ean: c.ean,
+        scraped_at: c.row.scraped_at,
+        price: num(c.row.price),
+        promotion_1: c.row.promotion_1,
+        source: c.row.source ?? 'web',
+      },
+    });
+  }
+
+  let applied = 0;
+  if (apply) {
+    await forEachLimit(changes, UPDATE_CONCURRENCY, async (c) => {
+      const current = await withRetry(`raw ${c.row.id}`, () =>
+        db.from('price_snapshots').select('raw_data').eq('id', c.row.id).single(),
+      );
+      const raw = ((current as { raw_data: Record<string, unknown> | null }).raw_data ?? {}) as Record<string, unknown>;
+      if (raw.regular_from_history != null || raw.regular_missing === true) return;
+      const marks =
+        c.decision.kind === 'from_history' ? { regular_from_history: c.decision.mark } : { regular_missing: true };
+      await withRetry(`update ${c.row.id}`, () =>
+        db
+          .from('price_snapshots')
+          .update({ list_price: c.listPrice, offer_price_1: c.offerPrice1, raw_data: { ...raw, ...marks } })
+          .eq('id', c.row.id),
+      );
+      applied++;
+    });
+  }
+
+  await log.close();
+  console.log(
+    JSON.stringify({ changes: changes.length, dropCandidates: dropCandidates.length, applied, log: log.path, mode: apply ? 'apply' : 'dry-run' }),
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

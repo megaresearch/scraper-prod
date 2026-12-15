@@ -14,6 +14,7 @@
 import { db } from '../src/shared/db.js';
 import { vtexTeaserPromotion } from '../src/adapters/promoOrder.js';
 import { flattenPromotions } from '../src/worker/promotions.js';
+import { openChangeLog } from './lib/changeLog.js';
 
 function argVal(name: string): string | undefined {
   const pref = `--${name}=`;
@@ -35,7 +36,9 @@ interface Teaser {
 
 interface SnapRow {
   id: number;
+  scraped_at?: string;
   price: number | string | null;
+  list_price: number | string | null;
   offer_price_1: number | string | null;
   offer_price_2: number | string | null;
   promotion_1: string | null;
@@ -92,7 +95,8 @@ function recompute(row: SnapRow): NewCols | null {
   if (teasers.length === 0) return null;
   const promotions = teasers.map((t) => vtexTeaserPromotion(t.name, t.min));
   const base = row.price == null ? 0 : Number(row.price);
-  const flat = flattenPromotions(promotions, base);
+  const list = row.list_price == null ? null : Number(row.list_price);
+  const flat = flattenPromotions(promotions, base, list);
   return { ...flat, promotions };
 }
 
@@ -115,7 +119,7 @@ async function loadRange(from: number, to: number): Promise<SnapRow[]> {
     let query = db
       .from('price_snapshots')
       .select(
-        'id, price, offer_price_1, offer_price_2, promotion_1, promotion_2, unit_discount, raw_data, supermarket_products!inner(supermarket_id)',
+        'id, scraped_at, price, list_price, offer_price_1, offer_price_2, promotion_1, promotion_2, unit_discount, raw_data, supermarket_products!inner(supermarket_id)',
       )
       .eq('supermarket_products.supermarket_id', 'carrefour')
       .eq('status', 'ok')
@@ -152,6 +156,7 @@ async function main(): Promise<void> {
   console.log(
     `Carrefour promo backfill | ${fromDate ?? 'start'}..${toDate ?? 'now'} | ${apply ? 'APPLY' : 'dry-run'}`,
   );
+  const changeLog = openChangeLog('backfill-carrefour-promos', { apply });
   let scanned = 0;
   let withTeasers = 0;
   let toChange = 0;
@@ -177,6 +182,26 @@ async function main(): Promise<void> {
       if (hadOffer && clearsOffer) offerCleared++;
       else textOnly++;
       pending.push({ id: row.id, next });
+      changeLog.write({
+        table: 'price_snapshots',
+        id: row.id,
+        before: {
+          promotion_1: row.promotion_1,
+          promotion_2: row.promotion_2,
+          offer_price_1: row.offer_price_1,
+          offer_price_2: row.offer_price_2,
+          unit_discount: row.unit_discount,
+        },
+        after: {
+          promotion_1: next.promotion_1,
+          promotion_2: next.promotion_2,
+          offer_price_1: next.offer_price_1,
+          offer_price_2: next.offer_price_2,
+          unit_discount: next.unit_discount,
+        },
+        reason: 'carrefour_teaser_reslot',
+        context: { scraped_at: row.scraped_at, price: row.price, list_price: row.list_price },
+      });
       const line = `#${row.id} "${row.promotion_1 ?? ''}" / "${row.promotion_2 ?? ''}" -> "${next.promotion_1 ?? ''}" / "${next.promotion_2 ?? ''}" offer ${row.offer_price_1 ?? '∅'} -> ${next.offer_price_1 ?? '∅'}`;
       const interesting = /2do|70%/i.test(`${row.promotion_1 ?? ''} ${next.promotion_1 ?? ''}`);
       if (interesting && samples.filter((s) => s.startsWith('!')).length < 6) samples.push(`!${line}`);
@@ -227,7 +252,9 @@ async function main(): Promise<void> {
     if (rows.length < PAGE) break;
   }
 
+  await changeLog.close();
   console.log(samples.join('\n'));
+  console.log(`change log: ${changeLog.path} (${changeLog.count} rows)`);
   console.log(
     JSON.stringify({
       scanned,

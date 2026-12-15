@@ -1,0 +1,70 @@
+/**
+ * Monitoring thresholds: every number the rules in rules.ts compare against.
+ *
+ * Change them here, in one commit, after looking at the backfill
+ * (scripts/monitor-backfill.ts) over the last 30 days. Each finding stores the
+ * rules version (MONITOR_RULES_VERSION in rules.ts), which hashes this object,
+ * so a change here shows up on every finding marked after it.
+ *
+ * Values the plan did not fix are marked "(chosen)": tune them with the
+ * backfill and the daily review. See docs/MONITOREO.md.
+ *
+ * PURE module.
+ */
+
+import { DEFAULT_PROMO_HEALTH_OPTIONS, type PromoHealthOptions } from '../shared/promoHealth.js';
+
+export interface MonitorThresholds {
+  /** Previous days of the client view the loader brings (series and Faltante). (chosen) */
+  historyDays: number;
+  missing: {
+    /** Previous days looked at. (chosen) */
+    windowDays: number;
+    /** The chain must have had prices on at least this many of them. (chosen) */
+    minChainDays: number;
+    /**
+     * A chain missing at least this share of the products it usually brings is
+     * one chain-level finding, not one per product: the incident rules already
+     * cover a chain that is down. (chosen)
+     */
+    chainOutageShare: number;
+    /** …and at least this many products. (chosen) */
+    chainOutageMin: number;
+  };
+  priceGarbage: {
+    /** Rows the anomaly cleanup rewrote in one chain on the day. (chosen) */
+    minRows: number;
+    /** Share of the chain's scraped rows of the day. (chosen) */
+    minShare: number;
+  };
+  /** Same options as the Publicación panel (src/shared/promoHealth.ts). */
+  promosDisappeared: PromoHealthOptions;
+  nameMismatch: {
+    /** Flag a name that does not carry the listado's brand. */
+    checkBrand: boolean;
+    /** Flag a name whose size is not the listado's format. */
+    checkSize: boolean;
+    /** Sizes within this % of the listado's count as the same. (chosen) */
+    sizeTolerancePct: number;
+  };
+}
+
+export const MONITOR_THRESHOLDS: MonitorThresholds = {
+  historyDays: 7,
+  missing: {
+    windowDays: 7,
+    minChainDays: 5,
+    chainOutageShare: 0.5,
+    chainOutageMin: 10,
+  },
+  priceGarbage: {
+    minRows: 5,
+    minShare: 0.05,
+  },
+  promosDisappeared: { ...DEFAULT_PROMO_HEALTH_OPTIONS },
+  nameMismatch: {
+    checkBrand: true,
+    checkSize: true,
+    sizeTolerancePct: 3,
+  },
+};

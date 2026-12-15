@@ -404,9 +404,10 @@ describe('building points', () => {
     expect(priceSourceOf(undefined)).toBe('web');
   });
 
-  it('tells product promotions from card deals and offer badges', () => {
+  it('tells product promotions from card and loyalty deals and offer badges', () => {
     expect(isProductPromotion('2do al 70%')).toBe(true);
     expect(isProductPromotion('Tarjeta Coto 20%')).toBe(false);
+    expect(isProductPromotion('PROMO-2do al 50% Mi Crf Max 8 unidades')).toBe(false);
     expect(isProductPromotion('Folleto Maxi')).toBe(false);
     expect(isProductPromotion('  ')).toBe(false);
   });

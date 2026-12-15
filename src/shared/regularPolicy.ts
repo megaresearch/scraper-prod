@@ -12,7 +12,7 @@
  */
 
 import type { Promotion } from '../adapters/types.js';
-import { isPaymentPromo } from '../adapters/promoOrder.js';
+import { isSecondaryPromo } from '../adapters/promoOrder.js';
 
 /** How far back a regular still counts. */
 export const REGULAR_LOOKBACK_DAYS = 30;
@@ -157,7 +157,7 @@ export function decideWebRegular(args: {
   if (!(price > 0)) return { kind: 'as_scraped' };
   if (listPrice != null && listPrice > price + 0.005) return { kind: 'as_scraped' };
   if (policy.onlyWhenPageUnread && !args.pageUnread) return { kind: 'as_scraped' };
-  const promos = (args.promotions ?? []).filter((p) => !isPaymentPromo(p));
+  const promos = (args.promotions ?? []).filter((p) => !isSecondaryPromo(p));
   const fromHistory = (reason: RegularFromHistoryMark['reason']): RegularDecision => ({
     kind: 'from_history',
     listPrice: history!.regular,

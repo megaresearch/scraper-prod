@@ -2112,19 +2112,38 @@ creates/reuses the master. See `examples/api/revista-items.json`.
 `proposed_match.ean_in_catalog` is `true` for Catálogo matches. Picker for rematch
 / manual add: `GET /v1/catalog/eans?source=all&search=`.
 
+Each item also carries what the client gets for it (decision 3 of the December
+2026 report: a flyer's single price is an offer):
+
+- `regular_choice`: the operator's say on the regular, or `null` (the rule
+  decides). `{ "choice": "flyer_price" }` = the flyer's price is the habitual
+  one; `{ "choice": "manual", "price": 1999 }` = a regular he saw, typed.
+- `client_prices`: `null` for rejected items, items with no match or no price.
+  Otherwise `basis` (`approval` = what approving now would write, for pending
+  items; `snapshot` = the approved row), `regular` (Precio_Regular, `null` =
+  empty), `offer` (Precio_c_Oferta_1, `null` = none), `regular_source`
+  (`flyer` printed on the flyer, `history` the chain's last regular of 30
+  days, `missing` none in 30 days, `review_flyer` / `review_manual` the
+  operator's choice) and `last_regular` (`{ price, scraped_at, snapshot_id }`
+  of the chain's last regular, or `null`). The history of the whole page is
+  read in a few queries, not one per item. Details:
+  `docs/REVISTA_REVIEW.md`.
+
 ### `POST /v1/revistas/items/:itemId/approve`
 
 Approve a queued item → resolve EAN → mapping + snapshot. Body (all optional;
 omit to accept the AI's `proposed_ean` + prices): `ean` (preferred override),
-`product_id` (legacy), `price`, `promo_price`, `promo_text`, `note`,
-`reviewed_by`. Response includes `ean`. See `examples/api/revista-approve.json`.
+`product_id` (legacy), `price`, `promo_price`, `promo_text`, `regular`
+(the operator's choice, same shape as `regular_choice`; omit or `null` to let
+decision 3 decide), `note`, `reviewed_by`. Response includes `ean`. See
+`examples/api/revista-approve.json`.
 
 On success, taxonomy columns are backfilled from Catálogo EAN so the client
 export is complete.
 
 Errors: `400 INVALID_REQUEST` (no proposed match and no `ean`/`product_id`, or
-no price, or EAN not in Catálogo EAN), `404 NOT_FOUND`, `409 CONFLICT` (already
-reviewed).
+no price, or EAN not in Catálogo EAN, or a `manual` regular not above the
+flyer's price), `404 NOT_FOUND`, `409 CONFLICT` (already reviewed).
 
 ### `POST /v1/revistas/items/:itemId/reject`
 
@@ -2137,13 +2156,14 @@ Cross-magazine paginated list (`status`, `supermarket_id`, `search`,
 magazine has `superseded_by IS NULL` (approvals on superseded flyers are
 hidden). Pass `current_only=false` for full history. Each row includes
 `supermarket_name`, `magazine_label`, `source_url`, `magazine_status`,
-`series_key`, `superseded_by`. Effective prices in `extracted`. Fixture:
-`revista-items-all.json`.
+`series_key`, `superseded_by`. Effective prices in `extracted`, and
+`regular_choice` (no `client_prices` here). Fixture: `revista-items-all.json`.
 
 ### `PATCH /v1/revistas/items/:itemId`
 
 Edit an approved item (`ean` / `product_id` / `price` / `promo_price` /
-`promo_text` / `note`). Updates today's snapshot in-place. Rematch = undo +
+`promo_text` / `regular` / `note`; `regular: null` goes back to decision 3).
+Updates today's snapshot in-place. Rematch = undo +
 re-approve (same Catálogo EAN gate). Fixture: `revista-update.json`.
 
 ### `DELETE /v1/revistas/items/:itemId`

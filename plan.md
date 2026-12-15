@@ -157,6 +157,10 @@ CREATE INDEX ON price_snapshots (scraped_at);  -- 045: day-bounded reads (price 
 -- Precio_Regular NULL with the price in Precio_c_Oferta_1. With a struck
 -- price, Precio_c_Oferta_1 = LEAST(price, offer_price_1), so a multi-unit deal
 -- priced per unit can beat a small markdown. Rules: src/shared/regularPolicy.ts.
+-- In the flyer review the operator can overrule it per item (the flyer's price
+-- is the regular, or a regular typed by hand; approved_override.regular), and
+-- the row then carries raw_data.regular_from_review = {regular, reason}
+-- instead: src/revistas/pricing.ts, docs/REVISTA_REVIEW.md.
 -- Migration 041 (#3 of the same report): one row per product, chain, day and
 -- zone. A row is hidden when a visible row of the same product, chain and day
 -- beats it: a real in-store visit beats web and flyer rows (any zone, decision

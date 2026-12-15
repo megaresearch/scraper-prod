@@ -119,6 +119,13 @@ A two‑pane, one‑item‑at‑a‑time reviewer (optimized for speed):
     default — see §6 "no‑match" handling).
   - **Price fields** (editable): pre‑filled from what the AI read, so the
     reviewer can correct an obvious vision misread before approving.
+  - **What the client gets** (`client_prices`): the regular, with where it
+    comes from in words ("del folleto", "último regular, del 12/11", "sin
+    regular en 30 días"), and the offer. Two controls change it: **"El precio
+    del folleto es el regular"** (some flyers publish the habitual price, not
+    an offer) and **"Regular a mano"** (a regular the reviewer sees). They go
+    in the approve/edit body as `regular` (see §6, "A single price is an
+    offer").
   - **Actions:** `APROBAR` · `DESAPROBAR` · `Elegir otro producto` ·
     `+ Agregar producto manual`.
 - **Header:** chain name, magazine label, progress (`12 / 47 revisados`), and a
@@ -238,7 +245,15 @@ The review queue. Paginated.
       ],
       "status": "pending",
       "reviewed_by": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "regular_choice": null,
+      "client_prices": {
+        "basis": "approval",
+        "regular": 1299.0,
+        "regular_source": "flyer",
+        "offer": 999.0,
+        "last_regular": { "price": 1349.0, "scraped_at": "2026-06-25T13:02:11.000Z", "snapshot_id": 98211 }
+      }
     }
   ],
   "pagination": { "page": 1, "limit": 50, "total": 8, "totalPages": 1 },
@@ -249,6 +264,31 @@ The review queue. Paginated.
 `method`: `"ean"` (exact barcode), `"llm"` (semantic + judge), `"manual"`
 (reviewer‑added). `confidence` is `0`–`1` (render as a colored bar; `1.0` for
 EAN matches).
+
+**What the client gets for each item** (decision 3, §6):
+
+- `regular_choice` — the reviewer's say on the regular, stored in
+  `approved_override.regular`: `null` (the rule decides),
+  `{ "choice": "flyer_price" }` (the flyer's price is the habitual one) or
+  `{ "choice": "manual", "price": 1999 }` (a regular he saw, typed).
+- `client_prices` — `null` for rejected items, items with no match and items
+  with no price. Otherwise:
+
+| Field | Meaning |
+|---|---|
+| `basis` | `approval`: what approving now would write (pending items, or an approved item whose row is gone). `snapshot`: read back from the approved row. |
+| `regular` | Precio_Regular as the client gets it; `null` = empty. |
+| `regular_source` | `flyer` (printed on the flyer: next to the offer, or its only price when the chain's last regular is not above it), `history` (the chain's last regular of 30 days), `missing` (none in 30 days), `review_flyer` / `review_manual` (the reviewer's choice). |
+| `offer` | Precio_c_Oferta_1; `null` = no offer. |
+| `last_regular` | `{ price, scraped_at, snapshot_id }` of the chain's last regular of 30 days, or `null`. With `history` it is the one used; otherwise context for the reviewer. |
+
+A pending item's preview runs the same functions as the approval
+(`previewApproval` → `resolveFlyerRegular`, `src/revistas/pricing.ts`), with
+the prices the panel sends by default (the AI read, with any stored override).
+The history of the whole page is read in a few queries
+(`loadLastKnownRegulars`, `src/shared/regularHistory.ts`), never one per item.
+If the reviewer edits a price or switches matches before approving, the
+preview is for the stored values; the approval recomputes.
 
 ### `POST /v1/revistas/items/:itemId/approve`
 
@@ -265,6 +305,8 @@ so the approved price shows in the export immediately (no publish step needed).
   "price": 1299.0,
   "promo_price": 999.0,
   "promo_text": "2do al 50%",
+  // The reviewer's say on the regular; omit or null to let decision 3 decide.
+  "regular": { "choice": "flyer_price" }, // or { "choice": "manual", "price": 1599.0 }
   "note": "string"
 }
 ```
@@ -285,8 +327,8 @@ so the approved price shows in the export immediately (no publish step needed).
 ```
 
 Errors: `400 INVALID_REQUEST` (no `ean`/`product_id` and no proposed match; no
-price; EAN not in Catálogo EAN), `404 NOT_FOUND`, `409 CONFLICT` (already
-reviewed).
+price; EAN not in Catálogo EAN; a `manual` regular not above the flyer's
+price), `404 NOT_FOUND`, `409 CONFLICT` (already reviewed).
 
 ### `POST /v1/revistas/items/:itemId/reject`
 
@@ -312,7 +354,8 @@ read). See `examples/api/revista-items-all.json`.
 
 Edit an **approved** item. Body (all optional; ≥1 required): `ean`,
 `product_id`, `price`, `promo_price` (null clears), `promo_text` (null/`""`
-clears), `note`, `reviewed_by`. Corrections go into `approved_override` (AI
+clears), `regular` (the reviewer's choice; null goes back to decision 3),
+`note`, `reviewed_by`. Corrections go into `approved_override` (AI
 `extracted` is preserved). The snapshot for **today** is updated in-place
 (never a second row). Rematch (`ean` / `product_id` changed) = undo old mapping
 effects + re-approve. See `examples/api/revista-update.json`. Errors: `400`,
@@ -495,6 +538,25 @@ export interface RevistaReviewItem {
   status: RevistaItemStatus;
   reviewed_by: string | null;
   reviewed_at: string | null;
+  regular_choice: RevistaRegularChoice | null;
+  /** Null: rejected, no match or no price. Only on GET /:magazineId/items. */
+  client_prices?: RevistaClientPrices | null;
+}
+
+/** The reviewer's say on the regular (decision 3). */
+export type RevistaRegularChoice =
+  | { choice: 'flyer_price' }                // the flyer's price is the habitual one
+  | { choice: 'manual'; price: number };     // a regular he saw, typed
+
+export type RevistaRegularSource =
+  | 'flyer' | 'history' | 'missing' | 'review_flyer' | 'review_manual';
+
+export interface RevistaClientPrices {
+  basis: 'approval' | 'snapshot';
+  regular: number | null;                    // Precio_Regular (null = empty)
+  regular_source: RevistaRegularSource;
+  offer: number | null;                      // Precio_c_Oferta_1 (null = none)
+  last_regular: { price: number; scraped_at: string; snapshot_id: number } | null;
 }
 
 export interface RevistaApproveBody {
@@ -503,6 +565,7 @@ export interface RevistaApproveBody {
   price?: number;
   promo_price?: number;
   promo_text?: string;
+  regular?: RevistaRegularChoice | null; // omit or null: decision 3
   note?: string;
 }
 
@@ -625,6 +688,23 @@ show.
   `raw_data.regular_missing` and the client sees an empty Precio_Regular with
   the price in Precio_c_Oferta_1. "N unidades" texts (Vital, Rosental) are
   already unit prices with a minimum quantity: nothing is divided.
+- **The reviewer sees and settles the regular before approving.** Each item
+  shows what the client will get (`client_prices`, §4) and the reviewer can
+  overrule the rule, on approve or on an approved item (`regular` in the
+  body, stored in `approved_override.regular`):
+  - **"El precio del folleto es el regular"** (`flyer_price`): some flyers
+    publish the habitual price. It goes out as the regular, with no offer and
+    neither decision-3 flag. A promo text stays in Promocion_1.
+  - **"Regular a mano"** (`manual`): a regular the reviewer sees, above the
+    flyer's price. It goes in `list_price` and the flyer's price is the offer.
+
+  The snapshot records it in `raw_data.regular_from_review`
+  (`{ regular, reason: 'flyer_price' | 'manual' }`), next to `source`, the way
+  decision 3 records `regular_from_history`. A flyer price confirmed as the
+  regular counts as a known regular for later offers of the chain
+  (`provenRegular`), and `scripts/backfill-regular-history.ts` leaves those
+  rows alone. Reactivating a magazine re-emits the choice from the mark. Undo
+  clears it with the rest of `approved_override`; a rematch keeps it.
 - **Price publishing (approval day only).** A regular product gets a fresh
   snapshot every day from the daily scrape, but a magazine product only gets one
   **when you approve it** — a single **run-less** snapshot dated the approval day.

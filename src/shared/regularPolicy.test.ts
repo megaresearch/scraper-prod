@@ -40,6 +40,12 @@ describe('provenRegular', () => {
     expect(provenRegular(row({ raw_data: { regular_missing: true } }))).toBeNull();
   });
 
+  it('takes a flyer price the operator confirmed as the regular in the review', () => {
+    const review = { source: 'revista', regular_from_review: { regular: 1389, reason: 'flyer_price' } };
+    expect(provenRegular(row({ price: 1389, raw_data: review }))).toBe(1389);
+    expect(provenRegular(row({ price: 1389, raw_data: { source: 'revista-carry-forward', ...review } }))).toBe(1389);
+  });
+
   it('takes the regular a flyer printed next to its offer, and an in-store regular', () => {
     expect(provenRegular(row({ price: 1416, list_price: 1915, raw_data: { source: 'revista' } }))).toBe(1915);
     expect(provenRegular(row({ price: 1915, raw_data: { source: 'instore' } }))).toBe(1915);

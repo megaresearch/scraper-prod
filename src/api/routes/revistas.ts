@@ -48,10 +48,13 @@ import {
   buenosAiresDate,
   lastBaDays,
   isRevistaSnapshotSource,
+  parseRegularChoice,
   pickWinnerAmongDuplicates,
   losersAmongDuplicates,
+  type ApprovedOverride,
   type DedupCandidate,
 } from '../../revistas/pricing.js';
+import { loadClientPrices } from '../../revistas/regularPreview.js';
 import { ApiError } from '../lib/apiError.js';
 import { paginated, success } from '../lib/envelope.js';
 import { parseBody, parseQuery, PaginationQuery } from '../lib/parseQuery.js';
@@ -639,11 +642,7 @@ interface EnrichedItemRow {
   page_number: number;
   page_image_url: string | null;
   extracted: Record<string, unknown> | null;
-  approved_override: {
-    price?: number | null;
-    promo_price?: number | null;
-    promo_text?: string | null;
-  } | null;
+  approved_override: ApprovedOverride | null;
   effective_price: number | null;
   effective_promo_price: number | null;
   effective_promo_text: string | null;
@@ -767,6 +766,7 @@ function enrichedItemResponse(
     note: i.note,
     reviewed_by: i.reviewed_by,
     reviewed_at: i.reviewed_at,
+    regular_choice: parseRegularChoice(i.approved_override?.regular),
   };
 }
 
@@ -1145,6 +1145,19 @@ const CatalogEanBody = z
   .trim()
   .regex(/^\d{8,14}$/, { message: 'ean must be 8–14 digits' });
 
+/**
+ * The operator's say on an item's regular (decision 3): `flyer_price` = the
+ * flyer's price is the habitual one, not an offer; `manual` = the regular he
+ * saw, typed (above the flyer's price). null goes back to the rule; omitted
+ * keeps what is stored.
+ */
+const RegularChoiceBody = z
+  .discriminatedUnion('choice', [
+    z.object({ choice: z.literal('flyer_price') }),
+    z.object({ choice: z.literal('manual'), price: z.number().positive() }),
+  ])
+  .nullable();
+
 const UpdateBodySchema = z
   .object({
     ean: CatalogEanBody.optional(),
@@ -1152,6 +1165,7 @@ const UpdateBodySchema = z
     price: z.number().nonnegative().nullable().optional(),
     promo_price: z.number().nonnegative().nullable().optional(),
     promo_text: z.string().max(500).nullable().optional(),
+    regular: RegularChoiceBody.optional(),
     note: z.string().max(1000).nullable().optional(),
     reviewed_by: z.string().max(200).optional(),
   })
@@ -1162,6 +1176,7 @@ const UpdateBodySchema = z
       b.price !== undefined ||
       b.promo_price !== undefined ||
       b.promo_text !== undefined ||
+      b.regular !== undefined ||
       b.note !== undefined,
     { message: 'At least one field is required' },
   );
@@ -1176,6 +1191,7 @@ revistasRouter.patch('/items/:itemId', async (req: Request, res: Response) => {
       price: body.price,
       promoPrice: body.promo_price,
       promoText: body.promo_text,
+      regular: body.regular,
       note: body.note,
       reviewedBy: body.reviewed_by,
     });
@@ -1297,7 +1313,7 @@ revistasRouter.get('/:magazineId/items', async (req: Request, res: Response) => 
   let query = db
     .from('revista_review_items')
     .select(
-      'id, magazine_id, supermarket_id, page_number, page_image_url, extracted, approved_override, proposed_product_id, proposed_ean, confidence, method, reason, candidates, status, reviewed_by, reviewed_at',
+      'id, magazine_id, supermarket_id, page_number, page_image_url, extracted, approved_override, proposed_product_id, proposed_ean, confidence, method, reason, candidates, status, reviewed_by, reviewed_at, resulting_snapshot_id',
       { count: 'exact' },
     )
     .eq('magazine_id', magazineId)
@@ -1327,13 +1343,28 @@ revistasRouter.get('/:magazineId/items', async (req: Request, res: Response) => 
   const catalogKeys = new Set(catalogMap.keys());
   const catalog: CatalogTaxMap = catalogMap;
 
+  // Regular and offer the client gets per item (decision 3 + the operator's
+  // choice), with the chain's history loaded for the whole page at once.
+  const clientPrices = await loadClientPrices(
+    items.map((i) => ({
+      id: i.id as string,
+      supermarket_id: i.supermarket_id as string,
+      status: i.status as string,
+      proposed_product_id: i.proposed_product_id as string | null,
+      proposed_ean: i.proposed_ean as string | null,
+      extracted: i.extracted as {
+        price?: number | null;
+        promo_price?: number | null;
+        promo_text?: string | null;
+      } | null,
+      approved_override: i.approved_override as ApprovedOverride | null,
+      resulting_snapshot_id: i.resulting_snapshot_id as number | null,
+    })),
+  );
+
   const out = items.map((i) => {
     const extracted = { ...((i.extracted as Record<string, unknown> | null) ?? {}) };
-    const override = i.approved_override as {
-      price?: number | null;
-      promo_price?: number | null;
-      promo_text?: string | null;
-    } | null;
+    const override = i.approved_override as ApprovedOverride | null;
     if (override) {
       if (override.price !== undefined) extracted.price = override.price;
       if ('promo_price' in override) extracted.promo_price = override.promo_price;
@@ -1366,6 +1397,8 @@ revistasRouter.get('/:magazineId/items', async (req: Request, res: Response) => 
       status: i.status,
       reviewed_by: i.reviewed_by,
       reviewed_at: i.reviewed_at,
+      regular_choice: parseRegularChoice(override?.regular),
+      client_prices: clientPrices.get(i.id as string) ?? null,
     };
   });
 
@@ -1383,6 +1416,7 @@ const ApproveBodySchema = z.object({
   // back to the AI read. Omitting the key still means "keep what the AI read".
   promo_price: z.number().nonnegative().nullable().optional(),
   promo_text: z.string().max(500).nullable().optional(),
+  regular: RegularChoiceBody.optional(),
   note: z.string().max(1000).optional(),
   reviewed_by: z.string().max(200).optional(),
 });
@@ -1397,6 +1431,7 @@ revistasRouter.post('/items/:itemId/approve', async (req: Request, res: Response
       price: body.price,
       promoPrice: body.promo_price,
       promoText: body.promo_text,
+      regular: body.regular,
       note: body.note,
       reviewedBy: body.reviewed_by,
     });

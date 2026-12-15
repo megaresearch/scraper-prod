@@ -13,15 +13,22 @@
  * never proof for a later one. Rows already flagged are left as they are.
  * History before --from counts as proof but is not changed.
  *
- * Drops without a struck price are only applied with --drops. Looking back,
- * many are lasting price cuts, not offers (on the dump of 2026-12-15: 1,009
- * rows of 55 Maxi Carrefour products, a median of 16 days each), so by
+ * Drops without a struck price are only applied with --drops (all of them)
+ * or --drops-file=PATH (the ones someone reviewed and called offers). Looking
+ * back, many are lasting price cuts, not offers (on the dump of 2026-12-15:
+ * 1,009 rows of 55 Maxi Carrefour products, a median of 16 days each), so by
  * default they go to the log as `drop_candidate` for review and stay as
  * they are. Going forward the worker flags them and the monitoring marks them.
  *
+ * The drops file has one offer per line: `EAN,YYYY-MM-DD`, the first day of
+ * the drop in Argentina as the dry run logs it, or a bare `EAN` for every
+ * drop of that product. `#` starts a comment. Once a drop is applied, the
+ * following days measured against the same regular go with it. Lines that
+ * match no drop are listed at the end, so a typo does not go unnoticed.
+ *
  * Every changed row goes to the change log (correcciones/), in a dry run too.
  *
- *   npx tsx --env-file=.env scripts/backfill-regular-history.ts [--chains=a,b] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
+ *   npx tsx --env-file=.env scripts/backfill-regular-history.ts [--chains=a,b] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--drops | --drops-file=PATH] [--apply]
  */
 import { db } from '../src/shared/db.js';
 import { flattenPromotions } from '../src/worker/promotions.js';
@@ -37,9 +44,11 @@ import {
 } from '../src/shared/regularPolicy.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
+import { readFileSync } from 'node:fs';
 
 const apply = process.argv.includes('--apply');
 const includeDrops = process.argv.includes('--drops');
+const dropsFile = argVal('drops-file');
 const fromDate = argVal('from') ?? '2026-07-31';
 const toDate = argVal('to');
 const chains = (argVal('chains') ?? 'maxi-carrefour,makro,vital,rosental,maxicomodin')
@@ -160,9 +169,59 @@ function decide(chain: string, row: Row, history: ReturnType<typeof pickLastRegu
   return d.kind === 'as_scraped' ? null : d;
 }
 
+/** Argentina calendar day of a timestamp (UTC-3, no daylight saving). */
+const arDay = (iso: string): string => new Date(Date.parse(iso) - 3 * 3600_000).toISOString().slice(0, 10);
+
+/** Offers reviewed by hand: `EAN,YYYY-MM-DD` per drop, or a bare EAN for all of them. */
+function readDropsFile(path: string): { products: Set<string>; drops: Set<string> } {
+  const products = new Set<string>();
+  const drops = new Set<string>();
+  readFileSync(path, 'utf8')
+    .split('\n')
+    .forEach((line, i) => {
+      const text = line.replace(/#.*/, '').trim();
+      if (!text) return;
+      const [ean = '', day, extra] = text.split(',').map((x) => x.trim());
+      if (!/^\d{8,14}$/.test(ean) || extra !== undefined || (day !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(day))) {
+        throw new Error(`${path}:${i + 1}: expected EAN or EAN,YYYY-MM-DD, got "${line}"`);
+      }
+      if (day === undefined) products.add(ean);
+      else drops.add(`${ean},${day}`);
+    });
+  return { products, drops };
+}
+
 async function main(): Promise<void> {
   const log = openChangeLog('backfill-regular-history', { apply });
-  console.log(`regular history backfill | ${chains.join(',')} | ${fromDate}..${toDate ?? 'now'} | ${apply ? 'APPLY' : 'dry-run'}`);
+  if (includeDrops && dropsFile) throw new Error('use --drops or --drops-file, not both');
+  const reviewed = dropsFile ? readDropsFile(dropsFile) : null;
+  const matched = new Set<string>();
+  const absorbed = new Set<string>();
+  // Regular rows whose drop was applied: later drops against the same regular go with it.
+  const openOffers = new Set<number>();
+  const applyDrop = (ean: string | null, row: Row, mark: { snapshot_id: number }): boolean => {
+    if (includeDrops) return true;
+    if (!reviewed || ean == null) return false;
+    const key = `${ean},${arDay(row.scraped_at)}`;
+    if (openOffers.has(mark.snapshot_id)) {
+      if (reviewed.drops.has(key)) absorbed.add(key);
+      return true;
+    }
+    const hit = reviewed.products.has(ean) || reviewed.drops.has(key);
+    if (hit) {
+      matched.add(reviewed.drops.has(key) ? key : ean);
+      openOffers.add(mark.snapshot_id);
+    }
+    return hit;
+  };
+  const dropsLabel = includeDrops
+    ? 'all drops'
+    : reviewed
+      ? `reviewed drops (${reviewed.drops.size} + ${reviewed.products.size} whole products)`
+      : 'drops logged only';
+  console.log(
+    `regular history backfill | ${chains.join(',')} | ${fromDate}..${toDate ?? 'now'} | ${dropsLabel} | ${apply ? 'APPLY' : 'dry-run'}`,
+  );
   const stats: Record<string, Record<string, number>> = {};
   const changes: Change[] = [];
   const dropCandidates: Change[] = [];
@@ -191,8 +250,13 @@ async function main(): Promise<void> {
         const inWindow = row.scraped_at >= fromDate;
         const history = pickLastRegular(seen, new Date(row.scraped_at));
         const decision = inWindow ? decide(chain, row, history) : null;
-        if (decision && decision.kind === 'from_history' && decision.mark.reason === 'drop_without_struck' && !includeDrops) {
-          const sp = productBySp.get(row.supermarket_product_id);
+        const sp = productBySp.get(row.supermarket_product_id);
+        if (
+          decision &&
+          decision.kind === 'from_history' &&
+          decision.mark.reason === 'drop_without_struck' &&
+          !applyDrop(sp?.ean ?? null, row, decision.mark)
+        ) {
           dropCandidates.push({ row, chain, ean: sp?.ean ?? null, decision, listPrice: decision.listPrice, offerPrice1: null });
           s.drop_candidates = (s.drop_candidates ?? 0) + 1;
         } else if (decision) {
@@ -205,7 +269,6 @@ async function main(): Promise<void> {
             const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
             offerPrice1 = flattenPromotions(promotions, price, listPrice).offer_price_1;
           }
-          const sp = productBySp.get(row.supermarket_product_id);
           changes.push({ row, chain, ean: sp?.ean ?? null, decision, listPrice, offerPrice1 });
           if (decision.kind === 'missing') s.missing = (s.missing ?? 0) + 1;
           else s[decision.mark.reason] = (s[decision.mark.reason] ?? 0) + 1;
@@ -269,6 +332,13 @@ async function main(): Promise<void> {
       );
       applied++;
     });
+  }
+
+  if (reviewed) {
+    const inside = [...absorbed].filter((k) => !matched.has(k));
+    const unmatched = [...reviewed.drops, ...reviewed.products].filter((k) => !matched.has(k) && !absorbed.has(k));
+    if (inside.length > 0) console.log(`drops file lines inside an earlier offer, applied with it: ${inside.join(' | ')}`);
+    if (unmatched.length > 0) console.warn(`drops file lines that matched no drop: ${unmatched.join(' | ')}`);
   }
 
   await log.close();

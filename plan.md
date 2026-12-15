@@ -153,6 +153,15 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- Precio_Regular NULL with the price in Precio_c_Oferta_1. With a struck
 -- price, Precio_c_Oferta_1 = LEAST(price, offer_price_1), so a multi-unit deal
 -- priced per unit can beat a small markdown. Rules: src/shared/regularPolicy.ts.
+-- Migration 041 (#3 of the same report): one row per product, chain, day and
+-- zone. A row is hidden when a visible row of the same product, chain and day
+-- beats it: a real in-store visit beats web and flyer rows (any zone, decision
+-- 4); a copied in-store row (instore-carry-forward) gives way to the web;
+-- otherwise, per zone, the best by (in-store, has a price, scraped_at, id),
+-- where an operator flag written later in the same run cancels that run's
+-- price. snapshot_day_counts (kept by triggers, counts only go up) limits the
+-- check to days with two or more snapshots, so the view stays fast when the
+-- API filters by date or by ID.
 -- Rollbacks of new migrations live in migrations/rollback/.
 
 -- Client Price List target prices (migration 012). The client sends a periodic

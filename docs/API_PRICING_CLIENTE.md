@@ -396,10 +396,14 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
 - El servicio entrega únicamente la información de **días ya verificados y
   publicados** por nuestro equipo. Por eso "los datos más recientes" corresponden al
   último día publicado, que puede tener una breve demora respecto del relevamiento.
-- Cada producto verificado tiene un registro por día. Cuando no hubo precio pero sí
-  una situación real (sin stock, baja del catálogo), el registro se entrega igualmente
-  con el `Estado` correspondiente (ver sección 5.1). Los inconvenientes operativos del
-  relevamiento no se publican como registros.
+- Cada producto verificado tiene un registro por día, cadena y zona. Cuando no hubo precio
+  pero sí una situación real (sin stock, baja del catálogo), el registro se entrega
+  igualmente con el `Estado` correspondiente (ver sección 5.1). Los inconvenientes
+  operativos del relevamiento no se publican como registros.
+- Si el mismo día hay precio relevado en el local y precio de la web o del folleto de esa
+  cadena, se entrega solo el del local, con la `Zona` de la visita. Si el producto se
+  consultó más de una vez en el día, se entrega la consulta con precio, y entre dos con
+  precio, la última.
 - Todos los valores de `PriceData` se entregan como texto (string).
 - Las fechas (`Fecha_Creacion`, `Fecha_Modificacion`) se expresan en formato ISO 8601
   (UTC).

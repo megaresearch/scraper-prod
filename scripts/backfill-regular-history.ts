@@ -7,7 +7,12 @@
  *     single price;
  *   - web rows of chains in WEB_REGULAR_POLICIES (Maxi Carrefour) under an
  *     offer badge ("Folleto Maxi") without the struck price, or with a drop
- *     of more than the policy's % and nothing else on the page.
+ *     of more than the policy's % and nothing else on the page;
+ *   - Super Mami rows whose product page was not read (the struck price is
+ *     only there). Rows written before the adapter marked it
+ *     (raw_data.price_block) count as unread when they carry, without a
+ *     struck price, the same price that was the offer on the product's
+ *     previous row, at most 3 days before.
  *
  * Each product is walked in date order, so a regular inferred for one row is
  * never proof for a later one. Rows already flagged are left as they are, and
@@ -53,7 +58,7 @@ const includeDrops = process.argv.includes('--drops');
 const dropsFile = argVal('drops-file');
 const fromDate = argVal('from') ?? '2026-07-31';
 const toDate = argVal('to');
-const chains = (argVal('chains') ?? 'maxi-carrefour,makro,vital,rosental,maxicomodin')
+const chains = (argVal('chains') ?? 'maxi-carrefour,mami,makro,vital,rosental,maxicomodin')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -76,10 +81,11 @@ interface Row {
   rfh: unknown;
   rm: unknown;
   rfr: unknown;
+  pb: string | null;
 }
 
 const COLS =
-  'id, scraped_at, status, price, list_price, offer_price_1, promotion_1, promotions, supermarket_product_id, source:raw_data->>source, rfh:raw_data->regular_from_history, rm:raw_data->regular_missing, rfr:raw_data->regular_from_review';
+  'id, scraped_at, status, price, list_price, offer_price_1, promotion_1, promotions, supermarket_product_id, source:raw_data->>source, rfh:raw_data->regular_from_history, rm:raw_data->regular_missing, rfr:raw_data->regular_from_review, pb:raw_data->>price_block';
 
 const num = (v: number | string | null): number | null => {
   if (v == null) return null;
@@ -156,7 +162,33 @@ async function loadChain(chain: string): Promise<{ rows: Row[]; productBySp: Map
   return { rows, productBySp };
 }
 
-function decide(chain: string, row: Row, history: ReturnType<typeof pickLastRegular>): Change['decision'] | null {
+/** The product's previous web row with a price, as this run leaves it (its regular may be inferred). */
+interface PrevPrice {
+  scrapedAt: string;
+  price: number;
+  regular: number | null;
+}
+
+const UNREAD_CARRY_DAYS = 3;
+
+/**
+ * Super Mami before the adapter marked unread pages: the row carries, without
+ * a struck price, the price that was the offer on the previous row.
+ */
+function unreadBeforeMark(row: Row, price: number, listPrice: number | null, prev: PrevPrice | null): boolean {
+  if (row.pb === 'unread') return true;
+  if (listPrice != null || !prev || prev.regular == null || !(prev.regular > prev.price + 0.005)) return false;
+  if (Math.abs(prev.price - price) > 0.005) return false;
+  const days = (Date.parse(row.scraped_at) - Date.parse(prev.scrapedAt)) / 86_400_000;
+  return days > 0 && days <= UNREAD_CARRY_DAYS;
+}
+
+function decide(
+  chain: string,
+  row: Row,
+  history: ReturnType<typeof pickLastRegular>,
+  prev: PrevPrice | null = null,
+): Change['decision'] | null {
   if (row.status !== 'ok' || row.rfh != null || row.rm === true || row.rfr != null) return null;
   const price = num(row.price);
   if (price === null || price <= 0) return null;
@@ -166,7 +198,9 @@ function decide(chain: string, row: Row, history: ReturnType<typeof pickLastRegu
     d = decideFlyerRegular({ selling: price, listPrice, history });
   } else if (!row.source && WEB_REGULAR_POLICIES[chain]) {
     const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
-    d = decideWebRegular({ price, listPrice, promotions, policy: WEB_REGULAR_POLICIES[chain]!, history });
+    const policy = WEB_REGULAR_POLICIES[chain]!;
+    const pageUnread = policy.onlyWhenPageUnread ? unreadBeforeMark(row, price, listPrice, prev) : false;
+    d = decideWebRegular({ price, listPrice, promotions, policy, history, pageUnread });
   } else {
     return null;
   }
@@ -250,10 +284,12 @@ async function main(): Promise<void> {
     for (const productRows of byProduct.values()) {
       productRows.sort((a, b) => Date.parse(a.scraped_at) - Date.parse(b.scraped_at) || a.id - b.id);
       const seen: RegularCandidate[] = [];
+      let prev: PrevPrice | null = null;
       for (const row of productRows) {
         const inWindow = row.scraped_at >= fromDate;
         const history = pickLastRegular(seen, new Date(row.scraped_at));
-        const decision = inWindow ? decide(chain, row, history) : null;
+        const decision: Change['decision'] | null = inWindow ? decide(chain, row, history, prev) : null;
+        let regularAfter = num(row.list_price);
         const sp = productBySp.get(row.supermarket_product_id);
         if (
           decision &&
@@ -265,7 +301,7 @@ async function main(): Promise<void> {
           s.drop_candidates = (s.drop_candidates ?? 0) + 1;
         } else if (decision) {
           const price = num(row.price)!;
-          const listPrice = decision.kind === 'from_history' ? decision.listPrice : null;
+          const listPrice: number | null = decision.kind === 'from_history' ? decision.listPrice : null;
           let offerPrice1: number | null;
           if (row.source && FLYER_SOURCES.has(row.source)) {
             offerPrice1 = num(row.offer_price_1) ?? price;
@@ -279,8 +315,13 @@ async function main(): Promise<void> {
           // From here on the row carries its flag, so it never proves a regular.
           if (decision.kind === 'from_history') row.rfh = decision.mark;
           else row.rm = true;
+          regularAfter = listPrice;
         }
         seen.push(asCandidate(row));
+        const priceNow = num(row.price);
+        if (!row.source && row.status === 'ok' && priceNow !== null && priceNow > 0) {
+          prev = { scrapedAt: row.scraped_at, price: priceNow, regular: regularAfter };
+        }
       }
     }
     console.log(`${chain}: ${JSON.stringify(s)}`);

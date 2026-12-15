@@ -397,6 +397,60 @@ export function extractMamiPrices(html: string): {
   };
 }
 
+/** What reading a product page's price block gave. */
+export type MamiPriceBlock =
+  | { read: true; current: number; regular?: number; attempts: number }
+  | { read: false; error: string; attempts: number };
+
+/** Tries to read the price block: the page fails or comes without it now and then. */
+export const MAMI_PRICE_BLOCK_ATTEMPTS = 2;
+const MAMI_PRICE_BLOCK_RETRY_MS = 1_500;
+
+/**
+ * Fetch the product page and read its price block, trying again once when
+ * the fetch fails or the page comes without the block (a timeout, a 5xx, a
+ * challenge page). A 404 is not retried. Never throws: the JSON price is
+ * still there to publish.
+ */
+export async function readMamiPriceBlock(
+  fetchHtml: () => Promise<string>,
+  attempts: number = MAMI_PRICE_BLOCK_ATTEMPTS,
+  retryMs: number = MAMI_PRICE_BLOCK_RETRY_MS,
+): Promise<MamiPriceBlock> {
+  let error = 'not tried';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (attempt > 1 && retryMs > 0) await new Promise((r) => setTimeout(r, retryMs));
+    try {
+      const { current, regular } = extractMamiPrices(await fetchHtml());
+      if (current !== undefined && current > 0) return { read: true, current, regular, attempts: attempt };
+      error = 'price block not found';
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+      if (err instanceof ScrapeError && err.type === 'product_not_found') return { read: false, error, attempts: attempt };
+    }
+  }
+  return { read: false, error, attempts };
+}
+
+/**
+ * The page's figures over the JSON result. Price = what the page charges;
+ * regular = the "antes" if present, else the JSON price when it is genuinely
+ * above it. Without the page, the JSON price stays and the row carries
+ * `raw_data.price_block = 'unread'`, so the worker can apply decision 3.
+ */
+export function applyMamiPriceBlock(result: ScrapeResult, jsonPrice: number, block: MamiPriceBlock): ScrapeResult {
+  if (!block.read) {
+    return {
+      ...result,
+      rawData: { ...(result.rawData ?? {}), price_block: 'unread', price_block_error: block.error.slice(0, 200) },
+    };
+  }
+  const out: ScrapeResult = { ...result, price: block.current };
+  const candidate = [block.regular, jsonPrice].filter((n): n is number => n !== undefined && n > out.price + 0.01);
+  if (candidate.length > 0) out.listPrice = Math.max(...candidate);
+  return out;
+}
+
 /**
  * Backwards-compatible helper: the regular ("antes") price only.
  * Prefer {@link extractMamiPrices} which also recovers the current price.
@@ -477,37 +531,19 @@ export const mamiAdapter: SupermarketAdapter = {
     // The HTML price-block figure is what the PDP shows, so it wins as `price`
     // whenever we can parse it. `sku.activePrice` has been observed BOTH above
     // the HTML figure (stale regular, hiding a sale — e.g. 6190 vs page 3990)
-    // and below it (stale promo). Best-effort: HTML fetch failure keeps JSON.
-    try {
-      // Ask for HTML explicitly — the shared fetch helper defaults to JSON
-      // Accept (for `?format=json`). Sending that on the PDP makes Endeca
-      // return JSON (no price-block comments), so extractMamiPrices silently
-      // finds nothing and we publish the stale JSON regular price.
-      const html = await fetchMamiText(
-        ctx.externalUrl,
-        ctx.signal,
-        REQUEST_TIMEOUT_MS,
-        'text/html,application/xhtml+xml,*/*',
-      );
-      const { current, regular } = extractMamiPrices(html);
-      if (current !== undefined && current > 0) {
-        result.price = current;
-      }
-      // Regular = explicit "antes" if present, else the JSON price when it is
-      // genuinely above what the page is charging.
-      const candidate = [regular, jsonPrice].filter(
-        (n): n is number => n !== undefined && n > result.price + 0.01,
-      );
-      if (candidate.length > 0) {
-        result.listPrice = Math.max(...candidate);
-      }
-    } catch (err) {
-      ctx.logger.debug(
-        { err },
-        'Super Mami price-block HTML fetch failed; publishing JSON price without listPrice',
-      );
+    // and below it (stale promo). Ask for HTML explicitly — the shared fetch
+    // helper defaults to JSON Accept (for `?format=json`); sending that on the
+    // PDP makes Endeca return JSON (no price-block comments).
+    const block = await readMamiPriceBlock(() =>
+      fetchMamiText(ctx.externalUrl!, ctx.signal, REQUEST_TIMEOUT_MS, 'text/html,application/xhtml+xml,*/*'),
+    );
+    if (!block.read) {
+      // The JSON price alone is often the sale price without its "antes":
+      // published as is, the offer looked like a regular drop (the client's
+      // complaint #2). The mark lets the worker apply decision 3.
+      ctx.logger.warn({ error: block.error, attempts: block.attempts }, 'Super Mami price block unread; publishing the JSON price');
     }
-
+    return applyMamiPriceBlock(result, jsonPrice, block);
     return result;
   },
 };

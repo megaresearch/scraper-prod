@@ -137,6 +137,41 @@ describe('decideWebRegular (Maxi Carrefour)', () => {
   });
 });
 
+describe('decideWebRegular (Super Mami: only when the page was not read)', () => {
+  const mami = WEB_REGULAR_POLICIES.mami!;
+  const last = { regular: 1990, snapshotId: 9, scrapedAt: '2026-11-27T12:00:00Z' };
+
+  it('a page that was read is taken as it is, even with a lower price', () => {
+    expect(decideWebRegular({ price: 1590, promotions: [], policy: mami, history: last })).toEqual({
+      kind: 'as_scraped',
+    });
+  });
+
+  it('an unread page at the offer price keeps the last regular', () => {
+    const d = decideWebRegular({ price: 1590, promotions: [], policy: mami, history: last, pageUnread: true });
+    expect(d).toMatchObject({
+      kind: 'from_history',
+      listPrice: 1990,
+      mark: { regular: 1990, snapshot_id: 9, reason: 'page_unread' },
+    });
+  });
+
+  it('catches the small offers too (4 % off), but not the same price', () => {
+    expect(
+      decideWebRegular({ price: 1910, promotions: [], policy: mami, history: last, pageUnread: true }),
+    ).toMatchObject({ kind: 'from_history' });
+    expect(
+      decideWebRegular({ price: 1990, promotions: [], policy: mami, history: last, pageUnread: true }),
+    ).toEqual({ kind: 'as_scraped' });
+  });
+
+  it('without a regular in the last 30 days there is nothing to keep', () => {
+    expect(
+      decideWebRegular({ price: 1590, promotions: [], policy: mami, history: null, pageUnread: true }),
+    ).toEqual({ kind: 'as_scraped' });
+  });
+});
+
 describe('decideFlyerRegular', () => {
   const vital = { regular: 1915, snapshotId: 9, scrapedAt: '2026-11-16T12:00:00Z' };
 

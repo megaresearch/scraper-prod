@@ -13,6 +13,13 @@
  *   - name:  `<h1 class="seo-title">...</h1>`
  * A non-existent EAN renders the page WITHOUT a price/title block, which we use
  * as the "not found" signal.
+ *
+ * Offers: the product page doesn't carry them. Its `AhOfertaDet<EAN>` slot is
+ * filled by a separate fragment, `ProductoOfertaDet.asp?Prod=<EAN>`, which needs
+ * the ASP session cookie the product page sets (without it the fragment is a
+ * redirect to login.asp). As of December 2026 the fragment is just `&nbsp;` for
+ * every product. Anything else is kept as `unparsedOffer` (not priced) so the
+ * monitoring flags the first real offer.
  */
 
 import { ScrapeError } from '../shared/errors.js';
@@ -23,10 +30,14 @@ import type {
   ScrapeContext,
   ScrapeResult,
   SupermarketAdapter,
+  UnparsedOffer,
 } from './types.js';
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const SEARCH_TIMEOUT_MS = 20_000;
+const OFFER_TIMEOUT_MS = 10_000;
+/** Longest excerpt of an offer fragment kept in `unparsedOffer.detail`. */
+const OFFER_DETAIL_MAX = 200;
 const LA_REINA_HOST = 'lareinaonline.com.ar';
 const LA_REINA_BASE_URL = 'https://www.lareinaonline.com.ar';
 
@@ -140,11 +151,26 @@ function parseProduct(html: string): ParsedProduct | null {
 // HTTP layer
 // =============================================================================
 
+interface LaReinaPage {
+  html: string;
+  /** `name=value` pairs from Set-Cookie, ready for a Cookie header ('' if none). */
+  cookie: string;
+}
+
 async function fetchLaReinaHtml(
   url: string,
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<string> {
+  return (await fetchLaReinaPage(url, signal, timeoutMs)).html;
+}
+
+async function fetchLaReinaPage(
+  url: string,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  cookie?: string,
+): Promise<LaReinaPage> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   if (signal) {
@@ -159,6 +185,7 @@ async function fetchLaReinaHtml(
         'User-Agent': USER_AGENT,
         Accept: 'text/html,application/xhtml+xml,*/*',
         'Accept-Language': 'es-AR,es;q=0.9',
+        ...(cookie ? { Cookie: cookie } : {}),
       },
       redirect: 'follow',
       signal: controller.signal,
@@ -198,7 +225,69 @@ async function fetchLaReinaHtml(
       httpStatus: res.status,
     });
   }
-  return res.text();
+  const setCookies = res.headers.getSetCookie?.() ?? [];
+  return {
+    html: await res.text(),
+    cookie: setCookies
+      .map((c) => c.split(';', 1)[0]?.trim() ?? '')
+      .filter((pair) => pair.includes('='))
+      .join('; '),
+  };
+}
+
+// =============================================================================
+// Offer fragment (ProductoOfertaDet.asp)
+// =============================================================================
+
+/** What the offer fragment says: nothing, an offer, or no session (login redirect). */
+export type LaReinaOfferFragment =
+  | { kind: 'none' }
+  | { kind: 'offer'; detail: string }
+  | { kind: 'no_session' };
+
+/** Read a `ProductoOfertaDet.asp` response. Pure, for tests. */
+export function readLaReinaOfferFragment(body: string): LaReinaOfferFragment {
+  if (/login\.asp/i.test(body)) return { kind: 'no_session' };
+  const content = body
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/&nbsp;|&#160;/gi, ' ');
+  const text = stripTags(content);
+  if (!text && !/<img\b/i.test(content)) return { kind: 'none' };
+  const excerpt = text || content.replace(/\s+/g, ' ').trim();
+  return { kind: 'offer', detail: excerpt.slice(0, OFFER_DETAIL_MAX) };
+}
+
+/** URL of the offer fragment the product page loads for this EAN. */
+function buildOfferUrl(ean: string): string {
+  return `${LA_REINA_BASE_URL}/ProductoOfertaDet.asp?Prod=${encodeURIComponent(ean)}`;
+}
+
+/**
+ * Ask the offer fragment whether this product has an offer, with the product
+ * page's session. Best effort: any failure is a warning and no mark, never a
+ * failed scrape.
+ */
+async function checkLaReinaOffer(
+  ean: string,
+  cookie: string,
+  ctx: Pick<ScrapeContext, 'logger' | 'signal'>,
+): Promise<UnparsedOffer | null> {
+  try {
+    const { html } = await fetchLaReinaPage(buildOfferUrl(ean), ctx.signal, OFFER_TIMEOUT_MS, cookie);
+    const read = readLaReinaOfferFragment(html);
+    if (read.kind === 'no_session') {
+      ctx.logger.warn({ ean }, 'La Reina offer check got the login redirect (no session); price kept without it');
+      return null;
+    }
+    if (read.kind === 'none') return null;
+    const offer: UnparsedOffer = { kind: 'la-reina-oferta-det', detail: read.detail };
+    ctx.logger.warn({ ean, unparsedOffer: offer }, 'La Reina shows an offer the adapter does not price yet');
+    return offer;
+  } catch (err) {
+    ctx.logger.warn({ err, ean }, 'La Reina offer check failed; price kept without it');
+    return null;
+  }
 }
 
 // =============================================================================
@@ -250,8 +339,14 @@ export const laReinaAdapter: SupermarketAdapter = {
       );
     }
     ctx.logger.debug({ url: ctx.externalUrl }, 'fetching La Reina product HTML');
-    const html = await fetchLaReinaHtml(ctx.externalUrl, ctx.signal, REQUEST_TIMEOUT_MS);
-    return parseLaReinaHtml(html, ctx);
+    const page = await fetchLaReinaPage(ctx.externalUrl, ctx.signal, REQUEST_TIMEOUT_MS);
+    const result = parseLaReinaHtml(page.html, ctx);
+    const ean = extractPrParam(ctx.externalUrl);
+    if (ean) {
+      const offer = await checkLaReinaOffer(ean, page.cookie, ctx);
+      if (offer) result.unparsedOffer = offer;
+    }
+    return result;
   },
 };
 

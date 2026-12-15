@@ -364,7 +364,13 @@ Archivo: `src/adapters/la-reina.ts`. Host: `www.lareinaonline.com.ar`. ASP clás
 
 Misma familia de páginas que La Gallega, con una diferencia: acá `Pr` es el código de barras; en La Gallega `Pr` es un id interno.
 
-Sin stock: la ficha sigue mostrando precio y agrega un `<div>SIN STOCK</div>` en rojo. Eso marca `inStock: false`. Antes el stock estaba fijo en `true` y esos productos salían con precio. Promos: a noviembre de 2026 no vimos ninguna marca de promo en las fichas, así que `promotions` queda vacío.
+Sin stock: la ficha sigue mostrando precio y agrega un `<div>SIN STOCK</div>` en rojo. Eso marca `inStock: false`. Antes el stock estaba fijo en `true` y esos productos salían con precio.
+
+Ofertas: la ficha no las trae. Tiene un lugar vacío (`<div id="AhOfertaDet<EAN>">`) que la página llena aparte con `ProductoOfertaDet.asp?Prod=<EAN>`. Ese servicio pide la sesión ASP que deja la ficha (`ASPSESSIONID…`): sin el cookie devuelve un `<script>` que manda a `login.asp`. A diciembre de 2026 devuelve `&nbsp;` en todos los productos, así que `promotions` queda vacío. Cada scrape, después de la ficha, consulta ese servicio con el cookie de la ficha:
+
+- `&nbsp;` o vacío: no hay oferta.
+- Cualquier otra cosa: no se convierte en precio. El resultado lleva `unparsedOffer` (`kind: 'la-reina-oferta-det'`, y en `detail` hasta 200 caracteres del texto), que el worker guarda en `price_snapshots.raw_data.unparsed_offer`, y el log un warning. Es la marca que lee el monitoreo. Con el primer caso real hay que sumar la lectura de la oferta.
+- Si la consulta falla o vuelve el redirect a `login.asp`: el precio se guarda igual, sin marca, con un warning en el log.
 
 ## La Gallega (`la-gallega`)
 
@@ -394,7 +400,11 @@ GET /DetalleProducto?ArticuloID=…&PromID=…&Tipo=…&ClienteID=…&PresID=…
 
 Nombre en `p.titulo`, EAN en `.textDescripcionDetalle`, precio en `.textPrecioUnitario` (formato `$ 5.150,00`). El `external_id` es la composición `<ArticuloID>_<Tipo>_<PresID>_<PromID>`.
 
-Promos: el sitio las marca con `PromID` distinto de 0. A noviembre de 2026 todos los mapeos y todo el listado de Limpieza tienen `PromID=0`, así que no hay promos para parsear. Ojo: `PromID` queda congelado en el `external_id` desde el alta. Si algún día aparecen promos, hay que releerlo del resolver en cada scrape, no del `external_id`.
+Promos: el sitio las marca con el `tipo` del resolver (1 y 2 llevan la marca "oferta", 3 la de "descuento"; 4 es un producto común) y un `promo` (el `PromID`) distinto de 0. A diciembre de 2026 todos los productos tienen `tipo` 4 y `promo` 0, así que `promotions` queda vacío. El `tipo` y el `PromID` del `external_id` quedan congelados desde el alta, así que cada scrape, después de la ficha, vuelve a preguntar al resolver con el EAN de la ficha (`.textDescripcionDetalle`):
+
+- `tipo` 4 (o cualquiera que no sea 1, 2 o 3): no hay oferta.
+- `tipo` 1, 2 o 3: no se convierte en precio. El resultado lleva `unparsedOffer` (`kind: 'la-genovesa-promo-type'`, `detail: 'tipo=<tipo> promo=<código>'`), que el worker guarda en `price_snapshots.raw_data.unparsed_offer`, y el log un warning. Es la marca que lee el monitoreo. Con el primer caso real hay que sumar la lectura de la oferta (y ver si la ficha hay que pedirla con el `PromID` y el `Tipo` nuevos).
+- Si la consulta falla, el resolver no encuentra el EAN o la ficha no trae EAN: el precio se guarda igual, sin marca, con un warning en el log.
 
 **Certificado TLS**: La Genovesa usa un cert DV de Sectigo a 1 año y lo dejan vencer. El 2026-11-01 venció y toda la cadena cayó con `CERT_HAS_EXPIRED` (`fetch failed`). No podemos renovar su cert, así que el adapter tolera un cert **con fechas inválidas** (`CERT_HAS_EXPIRED` / `CERT_NOT_YET_VALID`) sólo para este host: arranca con TLS estricto y, recién cuando choca con ese error, cae a un dispatcher `rejectUnauthorized:false` (undici `Agent`) y loguea un warning. Es por proceso y auto-reversible: cuando renueven el cert y reinicie el proceso, vuelve solo a verificación completa. Nunca toca TLS global ni tolera errores de hostname/CA (eso sería MITM, no un vencimiento). Si vuelve a aparecer `CERT_HAS_EXPIRED` en los logs, es que no renovaron — es cosa de ellos, no del scraper.
 

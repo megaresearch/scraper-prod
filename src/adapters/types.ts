@@ -121,6 +121,21 @@ export interface ScrapeResult {
   productInfo?: ProductInfo;
   /** Full normalized response from the site, kept in raw_data for forensics. */
   rawData?: Record<string, unknown>;
+  /**
+   * The site shows an offer this adapter doesn't read yet. Not priced: the
+   * worker stores it as `raw_data.unparsed_offer` so monitoring can flag it.
+   */
+  unparsedOffer?: UnparsedOffer;
+}
+
+/**
+ * An offer seen on a chain that never published one (La Reina, La Genovesa),
+ * kept as-is until the first real case tells us how to price it.
+ */
+export interface UnparsedOffer {
+  kind: 'la-reina-oferta-det' | 'la-genovesa-promo-type';
+  /** What the site returned: a short excerpt, or the promo type and code. */
+  detail: string;
 }
 
 export interface SupermarketAdapter {

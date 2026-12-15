@@ -193,6 +193,9 @@ export async function recordJobSuccess(
       args.logger?.warn({ err }, 'regular history lookup failed; keeping the scraped regular');
     }
   }
+  // An offer the adapter saw but doesn't price yet (La Reina, La Genovesa):
+  // a mark for the monitoring rule, out of stock or not, never a price.
+  if (result.unparsedOffer) regularMarks.unparsed_offer = result.unparsedOffer;
   const flat = flattenPromotions(result.promotions, result.price, listPrice);
 
   // 1. price_snapshots row

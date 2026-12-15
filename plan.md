@@ -154,6 +154,10 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- price, Precio_c_Oferta_1 = LEAST(price, offer_price_1), so a multi-unit deal
 -- priced per unit can beat a small markdown. Rules: src/shared/regularPolicy.ts.
 -- Rollbacks of new migrations live in migrations/rollback/.
+-- raw_data.unparsed_offer = {kind, detail}: La Reina (kind 'la-reina-oferta-det')
+-- or La Genovesa ('la-genovesa-promo-type') showed an offer the adapter doesn't
+-- price yet (ScrapeResult.unparsedOffer). A mark for monitoring, never a price;
+-- see docs/CADENAS.md.
 
 -- Client Price List target prices (migration 012). The client sends a periodic
 -- xlsx ("Lista de Precios") with a target price (EDP) per EAN per commercial

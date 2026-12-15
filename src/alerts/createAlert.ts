@@ -29,7 +29,10 @@ export type AlertType =
   | 'revista_review'
   | 'revista_failed'
   | 'revista_disabled'
-  | 'revista_stuck';
+  | 'revista_stuck'
+  // Monitoring findings, one alert per rule and chain (src/monitor/alerts.ts).
+  // "Precios basura" uses price_anomaly.
+  | 'data_quality';
 
 export interface CreateAlertArgs {
   severity: Severity;

@@ -179,6 +179,22 @@ async function loadHistory(
 }
 
 /**
+ * The observations `judgePromoHealth` takes for a set of runs of one day:
+ * their latest web prices and the baseline window before `date`. The
+ * monitoring (src/monitor/load.ts) loads them for the day's runs.
+ */
+export async function loadPromoObservations(
+  runIds: string[],
+  date: string,
+  windowDays: number,
+): Promise<{ today: PromoObservation[]; history: PromoObservation[] }> {
+  if (runIds.length === 0) return { today: [], history: [] };
+  const today = await loadToday(runIds);
+  const history = await loadHistory(today, date, windowDays);
+  return { today, history };
+}
+
+/**
  * Promo-health flags for one run. Returns an empty verdict when the run
  * has no snapshots yet.
  */

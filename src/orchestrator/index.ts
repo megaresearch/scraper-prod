@@ -4,13 +4,17 @@
  * Two responsibilities:
  *   1. Fire `runDailyScrape` once per cron interval (env.SCRAPE_CRON).
  *   2. Run the finalizer every minute — finds completed scrape_runs
- *      and writes their final stats + alerts.
+ *      and writes their final stats + alerts (and runs the monitoring).
+ *
+ * Plus the other schedules: magazines, the weekly sweep, bank promotions, the
+ * Maxi Carrefour keepalive and the monitoring summary (env.MONITOR_CRON).
  *
  * Both run in the same process; both are tiny so it's not worth splitting.
  *
  * Manual triggers:
  *   node --env-file=.env dist/orchestrator/index.js --run-now
  *   node --env-file=.env dist/orchestrator/index.js --run-now --supermarket=maxi-carrefour
+ *   node --env-file=.env dist/orchestrator/index.js --monitor-now   (summary pass + message)
  *
  * The `--supermarket=<id>` flag scopes the run to one supermarket only,
  * which is handy when iterating on a single adapter without enqueueing
@@ -34,6 +38,7 @@ import { checkRevistaConfigHealth, checkStuckMagazines } from '../revistas/healt
 import { createRevistaIngestWorker } from '../revistas/ingestWorker.js';
 import { withTimeout } from '../revistas/pool.js';
 import { revistaConfig } from '../revistas/config.js';
+import { runMonitorSummary } from '../monitor/pass.js';
 
 initSentry('orchestrator');
 
@@ -203,6 +208,20 @@ async function runMaxiKeepaliveWithErrorHandling(): Promise<void> {
   }
 }
 
+/**
+ * Monitoring pass before the client's 10:30 extraction, over what the client
+ * receives that day, and the daily summary. runMonitorSummary never throws;
+ * the guard is for a bug in it, so the cron stays alive.
+ */
+async function runMonitorSummaryWithErrorHandling(): Promise<void> {
+  try {
+    await runMonitorSummary();
+  } catch (err) {
+    logger.error({ err }, 'monitor summary failed');
+    captureError(err, { phase: 'monitor-summary' });
+  }
+}
+
 async function runFinalizerWithErrorHandling(): Promise<void> {
   try {
     const finalized = await finalizePendingRuns();
@@ -262,6 +281,14 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  // Manual one-shot monitoring summary pass (sends the summary). Unlike
+  // --promos-now it honors the toggle: with MONITOR_ENABLED=false it does nothing.
+  if (process.argv.includes('--monitor-now')) {
+    logger.info('--monitor-now: running the monitoring summary pass');
+    await runMonitorSummaryWithErrorHandling();
+    process.exit(0);
+  }
+
   // Validate the cron expressions before scheduling
   if (!cron.validate(env.SCRAPE_CRON)) {
     logger.fatal({ cron: env.SCRAPE_CRON }, 'invalid SCRAPE_CRON expression');
@@ -279,6 +306,10 @@ async function main(): Promise<void> {
     logger.fatal({ cron: env.REVISTA_CHECK_CRON }, 'invalid REVISTA_CHECK_CRON expression');
     process.exit(1);
   }
+  if (env.MONITOR_ENABLED && !cron.validate(env.MONITOR_CRON)) {
+    logger.fatal({ cron: env.MONITOR_CRON }, 'invalid MONITOR_CRON expression');
+    process.exit(1);
+  }
   if (env.MAXI_KEEPALIVE_ENABLED && !cron.validate(env.MAXI_KEEPALIVE_CRON)) {
     logger.fatal({ cron: env.MAXI_KEEPALIVE_CRON }, 'invalid MAXI_KEEPALIVE_CRON expression');
     process.exit(1);
@@ -292,9 +323,10 @@ async function main(): Promise<void> {
       promosCron: promosConfig.cron,
       promosEnabled: promosConfig.enabled,
       maxiKeepaliveCron: env.MAXI_KEEPALIVE_ENABLED ? env.MAXI_KEEPALIVE_CRON : 'disabled',
+      monitorCron: env.MONITOR_ENABLED ? env.MONITOR_CRON : 'disabled',
       tz: env.TZ,
     },
-    'orchestrator: scheduling daily scrape + weekly sweep + weekly promos + maxi keepalive',
+    'orchestrator: scheduling daily scrape + weekly sweep + weekly promos + maxi keepalive + monitoring summary',
   );
 
   // 1. Daily scrape cron.
@@ -339,6 +371,15 @@ async function main(): Promise<void> {
   if (env.MAXI_KEEPALIVE_ENABLED) {
     void runMaxiKeepaliveWithErrorHandling();
     cron.schedule(env.MAXI_KEEPALIVE_CRON, () => void runMaxiKeepaliveWithErrorHandling(), {
+      timezone: env.TZ,
+    });
+  }
+
+  // 1e. Monitoring summary cron: a pass over what the client receives today,
+  // before the 10:30 extraction, and the daily Telegram summary. The other pass
+  // runs inside the finalizer, when each run closes.
+  if (env.MONITOR_ENABLED) {
+    cron.schedule(env.MONITOR_CRON, () => void runMonitorSummaryWithErrorHandling(), {
       timezone: env.TZ,
     });
   }

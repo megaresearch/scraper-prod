@@ -1538,8 +1538,9 @@ and a 90-day one about 14.5 s with migration 045's index on `scraped_at`
 | `supermarket` | —                  | Comma-separated chain ids (`maxi-carrefour,coto`).                       |
 | `category`    | —                  | Exact category, case- and accent-insensitive.                            |
 | `source`      | —                  | `web`, `revista` or `instore`: series with at least one day from it.     |
-| `search`      | —                  | Substring of the product name, brand or EAN.                             |
+| `search`      | —                  | Words that must all appear in the product name, brand or EAN.            |
 | `ean`         | —                  | Exact EAN (8–14 digits).                                                 |
+| `product_id`  | —                  | Master product id, for links from other screens (with `supermarket`, one series per zone). |
 | `flagged`     | `false`            | `true` keeps only series with at least one flag in the window.           |
 | `rule`        | —                  | Keeps only series flagged by this rule.                                  |
 | `page`, `limit` | `1`, `50`        | Pagination over series (`limit` ≤ 200).                                  |

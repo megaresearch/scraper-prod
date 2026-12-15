@@ -324,9 +324,11 @@ export interface PriceHistoryFilters {
   supermarkets?: string[] | undefined;
   category?: string | undefined;
   source?: PriceSource | undefined;
-  /** Substring of the product name, brand or EAN (case and accents ignored). */
+  /** Words that must all appear in the product name, brand or EAN (case and accents ignored). */
   search?: string | undefined;
   ean?: string | undefined;
+  /** Master product id (`products.id`), for links from other screens. */
+  productId?: string | undefined;
   /** Only series with at least one flag in the window. */
   flagged?: boolean | undefined;
   /** Only series flagged by this rule. */
@@ -397,7 +399,7 @@ export function queryPriceHistory(index: PriceHistoryIndex, f: PriceHistoryFilte
     ? new Set(f.supermarkets.map((s) => s.trim().toLowerCase()))
     : null;
   const category = f.category ? fold(f.category.trim()) : null;
-  const needle = f.search ? fold(f.search.trim()) : null;
+  const words = f.search ? fold(f.search).split(/\s+/).filter(Boolean) : [];
   const ean = f.ean?.trim() || null;
 
   const matching = index.series.filter((s) => {
@@ -405,7 +407,11 @@ export function queryPriceHistory(index: PriceHistoryIndex, f: PriceHistoryFilte
     if (category && fold(s.category ?? '') !== category) return false;
     if (f.source && !s.sources.includes(f.source)) return false;
     if (ean && s.ean !== ean) return false;
-    if (needle && !fold(`${s.product_name} ${s.brand ?? ''} ${s.ean}`).includes(needle)) return false;
+    if (f.productId && s.product_id !== f.productId) return false;
+    if (words.length > 0) {
+      const haystack = fold(`${s.product_name} ${s.brand ?? ''} ${s.ean}`);
+      if (!words.every((w) => haystack.includes(w))) return false;
+    }
     return true;
   });
 

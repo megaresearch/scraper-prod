@@ -262,6 +262,9 @@ describe('GET /v1/price-history', () => {
     expect(flyer.body.data).toEqual([]);
     expect(flyer.body.meta.summary.series).toBe(0);
 
+    const poett = await get('?to=2026-10-31&days=2&product_id=p-poett&supermarket=maxi-carrefour');
+    expect(poett.body.data.map((s: { key: string }) => s.key)).toEqual([`maxi-carrefour|${POETT}|CAPITAL Y GBA`]);
+
     const byRule = await get('?to=2026-10-31&days=2&rule=regular_inferred&category=aero');
     expect(byRule.body.data).toHaveLength(1);
 

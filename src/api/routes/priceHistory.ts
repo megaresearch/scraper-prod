@@ -36,9 +36,11 @@ const PriceHistoryQuery = z.object({
   category: z.string().trim().min(1).optional(),
   /** Series with at least one day from this source. */
   source: z.enum(['web', 'revista', 'instore']).optional(),
-  /** Product name, brand or EAN (substring). */
+  /** Words to find in the product name, brand or EAN, all of them. */
   search: z.string().trim().min(1).max(200).optional(),
   ean: z.string().trim().regex(/^\d{8,14}$/).optional(),
+  /** Master product id, as other screens link to it. */
+  product_id: z.string().trim().min(1).max(64).optional(),
   flagged: flag,
   rule: z.enum(PRICE_RULE_IDS as [PriceRuleId, ...PriceRuleId[]]).optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -55,6 +57,7 @@ priceHistoryRouter.get('/', async (req: Request, res: Response) => {
     source: q.source,
     search: q.search,
     ean: q.ean,
+    productId: q.product_id,
     flagged: q.flagged,
     rule: q.rule,
     page: q.page,

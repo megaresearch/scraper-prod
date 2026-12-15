@@ -210,7 +210,10 @@ describe('queryPriceHistory', () => {
     expect(keys({ category: 'lavandinas' })).toEqual(['coto|7790000000024', 'maxiconsumo|7790000000024']);
     expect(keys({ source: 'instore' })).toEqual(['maxiconsumo|7790000000024']);
     expect(keys({ search: 'ayudin' })).toHaveLength(2);
+    expect(keys({ search: 'poett 360' })).toEqual(['maxi-carrefour|7790000000017']);
+    expect(keys({ search: 'poett lavandina' })).toEqual([]);
     expect(keys({ ean: '7790000000017' })).toEqual(['maxi-carrefour|7790000000017']);
+    expect(keys({ productId: 'p-lav', supermarkets: ['coto'] })).toEqual(['coto|7790000000024']);
     expect(keys({ flagged: true })).toEqual(['maxi-carrefour|7790000000017']);
     expect(keys({ rule: 'regular_drop_without_offer' })).toEqual(['maxi-carrefour|7790000000017']);
     expect(keys({ rule: 'far_from_peers' })).toEqual([]);

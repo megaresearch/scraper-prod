@@ -278,7 +278,11 @@ export type AlertType =
   | 'price_missing'
   | 'price_anomaly'             // monitoring: "Precios basura"
   | 'data_quality'              // monitoring: every other rule (see Monitoring)
-  | 'stock_change';
+  | 'stock_change'
+  | 'revista_review'            // magazines: a new flyer was read and waits for review
+  | 'revista_failed'            // magazines: a flyer could not be processed
+  | 'revista_disabled'          // magazines: the daily check will not run (missing config)
+  | 'revista_stuck';            // magazines: flyers stuck processing
 
 export type PromotionType =
   | 'discount'
@@ -1860,8 +1864,11 @@ The findings present on a day (`first_day ≤ day ≤ last_day`), with their cur
   }>;
   counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
   groups: Array<{
-    rule: { id: string; title: string; group: string; description: string; request: string;
-            notify: 'immediate' | 'summary'; severity: 'info' | 'warning' | 'critical' };
+    // A rule id the catalog no longer knows (an old finding) comes with only
+    // id and title; the rest are null.
+    rule: { id: string; title: string; group: string | null; description: string | null;
+            request: string | null;  // the client request it answers ("#2"), null for capture rules
+            notify: 'immediate' | 'summary' | null; severity: 'info' | 'warning' | 'critical' | null };
     counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
     findings: MonitorFinding[];
   }>;
@@ -1936,7 +1943,8 @@ The rule catalog, its thresholds (`src/monitor/thresholds.ts`) and, per rule, th
   thresholds: Record<string, unknown>;
   window: { days: number; from: string; to: string };
   rules: Array<{
-    id: string; title: string; group: string; description: string; request: string;
+    id: string; title: string; group: string; description: string;
+    request: string | null;  // null for the capture rules (day not closed, price garbage, bank promos)
     notify: 'immediate' | 'summary'; severity: 'info' | 'warning' | 'critical';
     alert_type: 'data_quality' | 'price_anomaly';
     phases: Array<'run' | 'summary' | 'backfill'>;

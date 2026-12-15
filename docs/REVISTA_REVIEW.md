@@ -154,7 +154,11 @@ If the reviewer sees a product on the page that isn't in the queue (the AI didn'
 extract it, or extracted it with no match): **"+ Agregar producto manual"** →
 Catálogo EAN picker + price fields read off the image →
 `POST /v1/revistas/:magazineId/items` with `ean` (preferred). This writes the
-mapping + snapshot directly (recorded with `method: "manual"`).
+mapping + snapshot directly (recorded with `method: "manual"`). Since the item
+is approved on the spot, the dialog carries the same two regular controls
+("El precio del folleto es el regular", "Regular a mano") as `regular`;
+without one, decision 3 decides, and the item then shows what the client got
+like any approved one.
 
 > **Match = Catálogo EAN.** The AI indexes TAXONOMY ∪ `catalog_extra_eans`, not
 > the `products` table (avoids wrong EANs on scraped masters). Approve resolves
@@ -405,12 +409,19 @@ remains as a legacy alternative.
   "price": 1299.0,           // required
   "promo_price": 999.0,
   "promo_text": "2do al 50%",
+  // The reviewer's say on the regular, as on approve; omit or null: decision 3.
+  "regular": { "choice": "manual", "price": 1599.0 }, // or { "choice": "flyer_price" }
   "note": "string"
 }
 ```
 
 Response: same shape as `approve` (creates an `approved`, `method: "manual"`
-item + mapping + snapshot). Requires `ean` or `product_id`.
+item + mapping + snapshot). Requires `ean` or `product_id`. A `regular` choice
+is stored in `approved_override.regular` and the snapshot gets
+`raw_data.regular_from_review`, exactly as on approve. Errors: `400` (EAN
+missing / not in Catálogo EAN; a `manual` regular not above the flyer's price,
+checked before anything is written), `404` (magazine), `409` (magazine
+deactivated).
 
 ### `POST /v1/revistas/:magazineId/deactivate` · `.../activate`
 
@@ -618,7 +629,7 @@ resolveRevistaDuplicate: (body: { supermarket_product_id: string; day: string })
   request(`/revistas/duplicates/resolve`, {
     method: 'POST', body: JSON.stringify(body),
   }),
-addRevistaItem: (magazineId: string, body: { page_number: number; ean?: string; product_id?: string; price: number; promo_price?: number; promo_text?: string; note?: string }) =>
+addRevistaItem: (magazineId: string, body: { page_number: number; ean?: string; product_id?: string; price: number; promo_price?: number; promo_text?: string; regular?: RevistaRegularChoice | null; note?: string }) =>
   request<ApiSuccess<RevistaApproveResult>>(`/revistas/${magazineId}/items`, {
     method: 'POST', body: JSON.stringify(body),
   }),
@@ -690,8 +701,9 @@ show.
   already unit prices with a minimum quantity: nothing is divided.
 - **The reviewer sees and settles the regular before approving.** Each item
   shows what the client will get (`client_prices`, §4) and the reviewer can
-  overrule the rule, on approve or on an approved item (`regular` in the
-  body, stored in `approved_override.regular`):
+  overrule the rule, on approve, on an approved item or when adding a
+  product by hand (`regular` in the body, stored in
+  `approved_override.regular`):
   - **"El precio del folleto es el regular"** (`flyer_price`): some flyers
     publish the habitual price. It goes out as the regular, with no offer and
     neither decision-3 flag. A promo text stays in Promocion_1.

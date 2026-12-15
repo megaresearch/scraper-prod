@@ -1,12 +1,15 @@
 /**
- * The regular of a flyer price through the approval and the review preview,
- * against an in-memory database: decision 3 (the chain's last regular of 30
- * days, or empty) and the operator's choice (the flyer's price is the
- * regular, or a regular typed by hand), written to the snapshot and its
- * raw_data, and stored on the review item. All data is made up.
+ * The regular of a flyer price through the approval, the manual add and the
+ * review preview, against an in-memory database: decision 3 (the chain's last
+ * regular of 30 days, or empty) and the operator's choice (the flyer's price
+ * is the regular, or a regular typed by hand), written to the snapshot and
+ * its raw_data, and stored on the review item. All data is made up.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, unknown>;
 
@@ -39,6 +42,11 @@ vi.mock('../shared/db.js', () => {
     }
     is(col: string, v: unknown): this {
       this.filters.push((r) => (r[col] ?? null) === v);
+      return this;
+    }
+    not(col: string, op: string, v: unknown): this {
+      if (op !== 'is') throw new Error(`not(${op}) is not in the mock`);
+      this.filters.push((r) => (r[col] ?? null) !== v);
       return this;
     }
     in(col: string, vs: unknown[]): this {
@@ -172,9 +180,18 @@ vi.mock('../shared/catalog.js', () => ({
   lookupCatalog: async () => ({ descriptionForms: 'LAVANDINA X 1L', brand: 'X' }),
   getCatalogEans: async () => new Map(),
 }));
+// What the revistas router pulls in besides the approval (Redis, Storage, discovery).
+vi.mock('../shared/queue.js', () => ({ getRevistaIngestQueue: () => null }));
+vi.mock('./storage.js', () => ({
+  listMagazinePageImages: async () => [],
+  deleteMagazineImages: async () => 0,
+}));
+vi.mock('./preview.js', () => ({ previewRevistaChains: async () => ({ chains: [] }) }));
 
 const { approveReviewItem, updateApprovedItem, ItemError } = await import('./approve.js');
 const { loadClientPrices } = await import('./regularPreview.js');
+const { revistasRouter } = await import('../api/routes/revistas.js');
+const { errorHandler } = await import('../api/middleware/errorHandler.js');
 
 const EAN = '7790000000017';
 const EAN_2 = '7790000000024';
@@ -228,7 +245,7 @@ function seed(extra: { snapshots?: Row[]; items?: Row[] } = {}): void {
   store.nextId = 1000;
   store.calls = [];
   store.tables = {
-    revista_magazines: [{ id: 'mag-1', carry_active: true }],
+    revista_magazines: [{ id: 'mag-1', supermarket_id: 'vital', carry_active: true }],
     products: [product('prod-1', EAN), product('prod-2', EAN_2)],
     supermarket_products: [
       { id: 'sp-store', supermarket_id: 'vital', product_id: 'prod-1', external_id: 'store-1', is_active: true },
@@ -246,7 +263,7 @@ function written(id: number): Row {
   return row;
 }
 
-function reviewItem(id = 'item-1'): Row {
+function reviewItem(id: unknown = 'item-1'): Row {
   return store.tables.revista_review_items!.find((r) => r.id === id)!;
 }
 
@@ -487,5 +504,107 @@ describe('the review preview (loadClientPrices)', () => {
     const after = (await loadClientPrices([reviewItem()] as never, NOW)).get('item-1');
     expect(after).toMatchObject({ basis: 'snapshot', regular: preview?.regular, offer: preview?.offer });
     expect(res.snapshotId).toBe(reviewItem().resulting_snapshot_id);
+  });
+});
+
+describe('adding a product the AI missed (POST /v1/revistas/:magazineId/items)', () => {
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/v1/revistas', revistasRouter);
+    app.use(errorHandler);
+    server = app.listen(0);
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/revistas`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const missed = { page_number: 3, ean: EAN, price: 1389 };
+  const lastRegular = (): Row => inStoreRow({ id: 1, scraped_at: '2026-11-15T13:00:00.000Z', price: 1915 });
+
+  async function add(body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+    const res = await fetch(`${base}/mag-1/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  }
+
+  async function added(body: unknown): Promise<{ itemId: unknown; snapshotId: number }> {
+    const { status, json } = await add(body);
+    expect(status).toBe(201);
+    const data = json.data as { item_id: unknown; snapshot_id: number };
+    return { itemId: data.item_id, snapshotId: data.snapshot_id };
+  }
+
+  it('with no choice, decision 3 decides, as on approve', async () => {
+    seed({ snapshots: [lastRegular()], items: [] });
+    const { itemId, snapshotId } = await added(missed);
+    expect(written(snapshotId)).toMatchObject({
+      price: 1389,
+      list_price: 1915,
+      offer_price_1: 1389,
+      tier_used: 'manual',
+      raw_data: { source: 'revista', regular_from_history: { regular: 1915, snapshot_id: 1 } },
+    });
+    expect(reviewItem(itemId)).toMatchObject({ status: 'approved', method: 'manual', approved_override: null });
+  });
+
+  it('"the flyer price is the regular": marked on the row, stored on the item and shown back in the review', async () => {
+    seed({ snapshots: [lastRegular()], items: [] });
+    const { itemId, snapshotId } = await added({ ...missed, regular: { choice: 'flyer_price' } });
+    const snap = written(snapshotId);
+    expect(snap).toMatchObject({ price: 1389, list_price: null, offer_price_1: null });
+    expect(snap.raw_data).toEqual({
+      source: 'revista',
+      regular_from_review: { regular: 1389, reason: 'flyer_price' },
+    });
+    expect(reviewItem(itemId)).toMatchObject({
+      status: 'approved',
+      resulting_snapshot_id: snapshotId,
+      approved_override: { regular: { choice: 'flyer_price' } },
+    });
+
+    const res = await fetch(`${base}/mag-1/items?status=approved`);
+    const listed = ((await res.json()) as { data: Row[] }).data.find((i) => i.id === itemId);
+    expect(listed).toMatchObject({
+      regular_choice: { choice: 'flyer_price' },
+      client_prices: { basis: 'snapshot', regular: 1389, regular_source: 'review_flyer', offer: null },
+    });
+  });
+
+  it('a regular typed by hand goes as the regular, and the flyer price as the offer', async () => {
+    seed({ items: [] });
+    const { itemId, snapshotId } = await added({ ...missed, regular: { choice: 'manual', price: 1999 } });
+    const snap = written(snapshotId);
+    expect(snap).toMatchObject({ price: 1389, list_price: 1999, offer_price_1: 1389 });
+    expect(snap.raw_data).toEqual({
+      source: 'revista',
+      regular_from_review: { regular: 1999, reason: 'manual' },
+    });
+    expect(reviewItem(itemId).approved_override).toEqual({ regular: { choice: 'manual', price: 1999 } });
+  });
+
+  it('answers 400 to a typed regular not above the flyer price, and writes nothing', async () => {
+    seed({ items: [] });
+    const mappings = store.tables.supermarket_products!.length;
+    const { status, json } = await add({
+      ...missed,
+      price: 1915,
+      promo_price: 1389,
+      regular: { choice: 'manual', price: 1389 },
+    });
+    expect(status).toBe(400);
+    expect(JSON.stringify(json)).toContain('tiene que ser mayor que el precio del folleto (1389)');
+    expect(store.tables.price_snapshots).toHaveLength(0);
+    expect(store.tables.revista_review_items).toHaveLength(0);
+    expect(store.tables.supermarket_products).toHaveLength(mappings);
   });
 });

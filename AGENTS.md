@@ -11,7 +11,7 @@ A Node/TypeScript backend service that scrapes 100+ products across 30+ supermar
 - `**README.md**` — human entry point. Start here if you inherited the repo.
 - `**docs/COMO_FUNCIONA.md**` — how the system actually runs today (daily timeline, the three price sources, the publish gate, which older docs lag the code).
 - `**docs/INCIDENTES.md**` — when Telegram pings (only really-broken chains: down / blocked / sharp drop vs baseline, once per incident, auto-resolved) and the **playbook to fix the open incidents** (`npm run incidents` lists them with evidence: error counts, sample failing URLs). Read this when asked to "revisar los incidentes".
-- `**docs/MONITOREO.md**` — the **data-quality monitoring** (`src/monitor/`, migration 044): pure rules (promo de tarjeta en Promoción_1, nombre que no coincide, faltantes, dos mapeos…) run when each run is finalized and again before the client's 10:30 extraction (`MONITOR_CRON`, sends the daily Telegram summary); findings in `monitor_findings`, one alert per rule and chain (`monitor:<rule>:<chain>`), "Está bien" dismissals and the backfill script. Read this before touching a rule or its thresholds (`src/monitor/thresholds.ts`).
+- `**docs/MONITOREO.md**` — the **data-quality monitoring** (`src/monitor/`, migration 044): pure rules (promo de tarjeta en Promoción_1, nombre que no coincide, faltantes, dos mapeos…) run when each run is finalized (after the day's main run, the daily Telegram summary goes out, once a day) and again before the client's 10:30 extraction (`MONITOR_CRON`, the control pass: it sends the summary only if it had not gone out); findings in `monitor_findings`, one alert per rule and chain (`monitor:<rule>:<chain>`), "Está bien" dismissals and the backfill script. Read this before touching a rule or its thresholds (`src/monitor/thresholds.ts`).
 - `**docs/CADENAS.md**` — one operational card per supermarket (stack, where the price comes from, failure modes we already hit, env/config). Open this when a chain breaks. Update the card in the same change if you change that adapter's behavior.
 - `**plan.md**` — canonical design doc (architecture, full DB schema, all key decisions, phase plan). If anything in this file conflicts with `plan.md`, `plan.md` wins; update it. The phase checklist in §10 lags production; `docs/COMO_FUNCIONA.md` is the current-behavior summary.
 - `**API.md**` — external-facing REST API reference (auth, endpoints, TypeScript types, response shapes, UI workflows). The source of truth for API consumers (frontend, partners). Keep it in sync when changing routes.
@@ -117,7 +117,7 @@ scraper/
     │   ├── thresholds.ts              ← every threshold; hashed into the rules version
     │   ├── load.ts                    ← one day of the client view + raw snapshots + history
     │   ├── store.ts / alerts.ts       ← monitor_findings lifecycle; one alert per rule and chain
-    │   ├── pass.ts                    ← run pass (finalize) and summary pass (MONITOR_CRON)
+    │   ├── pass.ts                    ← run pass (finalize, + daily summary) and control pass (MONITOR_CRON)
     │   └── summary.ts                 ← the daily Telegram summary text
     ├── ingest/
     │   ├── index.ts                   ← detect supermarket + ensure rows + optional first scrape (used by scripts AND POST /v1/products); accepts a forced `ean`

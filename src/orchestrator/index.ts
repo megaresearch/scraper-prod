@@ -7,14 +7,14 @@
  *      and writes their final stats + alerts (and runs the monitoring).
  *
  * Plus the other schedules: magazines, the weekly sweep, bank promotions, the
- * Maxi Carrefour keepalive and the monitoring summary (env.MONITOR_CRON).
+ * Maxi Carrefour keepalive and the monitoring control pass (env.MONITOR_CRON).
  *
  * Both run in the same process; both are tiny so it's not worth splitting.
  *
  * Manual triggers:
  *   node --env-file=.env dist/orchestrator/index.js --run-now
  *   node --env-file=.env dist/orchestrator/index.js --run-now --supermarket=maxi-carrefour
- *   node --env-file=.env dist/orchestrator/index.js --monitor-now   (summary pass + message)
+ *   node --env-file=.env dist/orchestrator/index.js --monitor-now   (control pass + summary, even if already sent)
  *
  * The `--supermarket=<id>` flag scopes the run to one supermarket only,
  * which is handy when iterating on a single adapter without enqueueing
@@ -209,13 +209,15 @@ async function runMaxiKeepaliveWithErrorHandling(): Promise<void> {
 }
 
 /**
- * Monitoring pass before the client's 10:30 extraction, over what the client
- * receives that day, and the daily summary. runMonitorSummary never throws;
- * the guard is for a bug in it, so the cron stays alive.
+ * Monitoring control pass before the client's 10:30 extraction, over what the
+ * client receives that day. The daily summary goes out after the main run;
+ * this pass sends it only if it has not gone out that day (`force`: anyway).
+ * runMonitorSummary never throws; the guard is for a bug in it, so the cron
+ * stays alive.
  */
-async function runMonitorSummaryWithErrorHandling(): Promise<void> {
+async function runMonitorSummaryWithErrorHandling(opts: { force?: boolean } = {}): Promise<void> {
   try {
-    await runMonitorSummary();
+    await runMonitorSummary(opts);
   } catch (err) {
     logger.error({ err }, 'monitor summary failed');
     captureError(err, { phase: 'monitor-summary' });
@@ -281,11 +283,12 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  // Manual one-shot monitoring summary pass (sends the summary). Unlike
-  // --promos-now it honors the toggle: with MONITOR_ENABLED=false it does nothing.
+  // Manual one-shot monitoring control pass. It sends the summary even if it
+  // already went out that day. Unlike --promos-now it honors the toggle: with
+  // MONITOR_ENABLED=false it does nothing.
   if (process.argv.includes('--monitor-now')) {
-    logger.info('--monitor-now: running the monitoring summary pass');
-    await runMonitorSummaryWithErrorHandling();
+    logger.info('--monitor-now: running the monitoring control pass');
+    await runMonitorSummaryWithErrorHandling({ force: true });
     process.exit(0);
   }
 
@@ -326,7 +329,7 @@ async function main(): Promise<void> {
       monitorCron: env.MONITOR_ENABLED ? env.MONITOR_CRON : 'disabled',
       tz: env.TZ,
     },
-    'orchestrator: scheduling daily scrape + weekly sweep + weekly promos + maxi keepalive + monitoring summary',
+    'orchestrator: scheduling daily scrape + weekly sweep + weekly promos + maxi keepalive + monitoring control pass',
   );
 
   // 1. Daily scrape cron.
@@ -375,9 +378,11 @@ async function main(): Promise<void> {
     });
   }
 
-  // 1e. Monitoring summary cron: a pass over what the client receives today,
-  // before the 10:30 extraction, and the daily Telegram summary. The other pass
-  // runs inside the finalizer, when each run closes.
+  // 1e. Monitoring control cron: a pass over what the client receives today,
+  // before the 10:30 extraction. The other pass runs inside the finalizer, when
+  // each run closes, and sends the daily Telegram summary after the main run;
+  // this one sends it only if it has not gone out (the run did not finish, or
+  // that send failed).
   if (env.MONITOR_ENABLED) {
     cron.schedule(env.MONITOR_CRON, () => void runMonitorSummaryWithErrorHandling(), {
       timezone: env.TZ,

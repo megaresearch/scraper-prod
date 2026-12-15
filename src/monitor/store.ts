@@ -23,7 +23,7 @@ import { logger } from '../shared/logger.js';
 import { addDays } from './load.js';
 import { findingKey, type EvaluationResult } from './rules.js';
 import { MONITOR_THRESHOLDS } from './thresholds.js';
-import type { FindingDraft, MonitorPhase } from './types.js';
+import type { FindingDraft, MonitorPhase, SummaryTrigger } from './types.js';
 
 export const FINDING_COLUMNS =
   'id, rule_id, supermarket_id, product_id, ean, subject_key, subject_label, status, reason, evidence, rules_version, first_day, last_day, days_count, first_pass_id, last_pass_id, last_run_id, created_at, last_seen_at, resolved_at, resolved_day, dismissed_reason, dismissed_by, dismissed_at';
@@ -125,6 +125,35 @@ export async function loadPasses(day: string): Promise<PassRow[]> {
     .order('started_at', { ascending: false });
   if (error) throw error;
   return (data ?? []) as PassRow[];
+}
+
+/** What a pass records in `stats.summary` when it sent the day's summary. */
+export interface SummarySent {
+  sent_at: string;
+  trigger: SummaryTrigger;
+}
+
+/** The day's summary, if a pass of the day sent it (`passes`: loadPasses of the day). */
+export function findSummarySent(passes: readonly Pick<PassRow, 'id' | 'stats'>[]): (SummarySent & { passId: string }) | null {
+  for (const p of passes) {
+    const summary = p.stats?.summary as Partial<SummarySent> | undefined;
+    if (summary && typeof summary === 'object' && typeof summary.sent_at === 'string') {
+      return { sent_at: summary.sent_at, trigger: summary.trigger ?? 'cron', passId: p.id };
+    }
+  }
+  return null;
+}
+
+/**
+ * Record on a pass that it sent the day's summary, so no other pass of the day
+ * sends it again. Keeps the pass's other stats.
+ */
+export async function markSummarySent(passId: string, sent: SummarySent): Promise<void> {
+  const { data, error } = await db.from('monitor_passes').select('stats').eq('id', passId).maybeSingle();
+  if (error) throw error;
+  const stats = { ...((data?.stats as Record<string, unknown> | null) ?? {}), summary: sent };
+  const { error: updateErr } = await db.from('monitor_passes').update({ stats }).eq('id', passId);
+  if (updateErr) throw updateErr;
 }
 
 // =============================================================================

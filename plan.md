@@ -120,6 +120,7 @@ price_snapshots (
   scrape_run_id               uuid FK
 )
 CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
+CREATE INDEX ON price_snapshots (scraped_at);  -- 045: day-bounded reads (price history)
 
 -- Price semantics (IMPORTANT):
 --   `price`      = the CURRENT SELLING price (already discounted when on sale).

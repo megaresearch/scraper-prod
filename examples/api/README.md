@@ -29,6 +29,7 @@ Each file is a complete response body — `data` + `meta` (and `pagination` for 
 | `revista-delete.json`       | `DELETE /v1/revistas/items/:id`           | Undo approval → pending                                               |
 | `revista-ean-collisions.json` | `GET /v1/revistas/ean-collisions`       | Same-EAN / distinct-product warning group                             |
 | `revista-duplicates.json`   | `GET /v1/revistas/duplicates`             | Same-mapping / same-day snapshot duplicate group (last 3 BA days)     |
+| `price-history.json`       | `GET /v1/price-history?days=3`            | Two series: a regular carried from the day before (offer shown alone) and a 29% jump of the regular |
 
 
 ## How to use during development

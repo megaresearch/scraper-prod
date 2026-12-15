@@ -1,0 +1,244 @@
+{
+  "data": [
+    {
+      "key": "maxi-carrefour|7790000000017|CAPITAL Y GBA",
+      "supermarket_id": "maxi-carrefour",
+      "cadena": "MAXI CARREFOUR",
+      "canal": "MAY NACIONAL",
+      "zone": "CAPITAL Y GBA",
+      "ean": "7790000000017",
+      "product_id": "7c1e2a40-0000-4000-8000-000000000017",
+      "product_name": "Desodorante de ambiente en aerosol 360 ml",
+      "category": "AERO",
+      "brand": "POETT",
+      "url": "https://comerciante.carrefour.com.ar/producto/ejemplo",
+      "sources": [
+        "web"
+      ],
+      "points": [
+        {
+          "date": "2026-10-29",
+          "estado": "Disponible",
+          "regular": 3229,
+          "offer": null,
+          "offer2": null,
+          "lowest": 3229,
+          "promotion_1": null,
+          "promotion_2": null,
+          "source": "web",
+          "zone": "CAPITAL Y GBA",
+          "regular_from_history": false,
+          "regular_missing": false,
+          "rows": 1
+        },
+        {
+          "date": "2026-10-30",
+          "estado": "Disponible",
+          "regular": 3229,
+          "offer": 2199,
+          "offer2": null,
+          "lowest": 2199,
+          "promotion_1": "Folleto Maxi",
+          "promotion_2": null,
+          "source": "web",
+          "zone": "CAPITAL Y GBA",
+          "regular_from_history": true,
+          "regular_missing": false,
+          "rows": 1
+        },
+        {
+          "date": "2026-10-31",
+          "estado": "Disponible",
+          "regular": 3229,
+          "offer": 2199,
+          "offer2": null,
+          "lowest": 2199,
+          "promotion_1": "Folleto Maxi",
+          "promotion_2": null,
+          "source": "web",
+          "zone": "CAPITAL Y GBA",
+          "regular_from_history": true,
+          "regular_missing": false,
+          "rows": 1
+        }
+      ],
+      "flags": [
+        {
+          "rule": "regular_inferred",
+          "date": "2026-10-30",
+          "value": 3229,
+          "reference": 2199,
+          "change_pct": -31.9,
+          "reference_date": "2026-10-29",
+          "detail": {
+            "kind": "from_history",
+            "reason": "offer_badge",
+            "daysBack": 1
+          },
+          "message": "La fuente mostró solo la oferta ($2.199): el regular $3.229 es el del 29/10."
+        },
+        {
+          "rule": "regular_inferred",
+          "date": "2026-10-31",
+          "value": 3229,
+          "reference": 2199,
+          "change_pct": -31.9,
+          "reference_date": "2026-10-29",
+          "detail": {
+            "kind": "from_history",
+            "reason": "offer_badge",
+            "daysBack": 2
+          },
+          "message": "La fuente mostró solo la oferta ($2.199): el regular $3.229 es el del 29/10."
+        }
+      ],
+      "last_flag_date": "2026-10-31"
+    },
+    {
+      "key": "coto|7790000000024|CAPITAL Y GBA",
+      "supermarket_id": "coto",
+      "cadena": "COTO",
+      "canal": "SPM NACIONAL",
+      "zone": "CAPITAL Y GBA",
+      "ean": "7790000000024",
+      "product_id": "7c1e2a40-0000-4000-8000-000000000024",
+      "product_name": "Lavandina 1 L",
+      "category": "LAVANDINAS",
+      "brand": "AYUDÍN",
+      "url": "https://www.cotodigital.com.ar/sitios/cdigi/productos/ejemplo",
+      "sources": [
+        "web"
+      ],
+      "points": [
+        {
+          "date": "2026-10-29",
+          "estado": "Disponible",
+          "regular": 1000,
+          "offer": null,
+          "offer2": null,
+          "lowest": 1000,
+          "promotion_1": null,
+          "promotion_2": null,
+          "source": "web",
+          "zone": "CAPITAL Y GBA",
+          "regular_from_history": false,
+          "regular_missing": false,
+          "rows": 1
+        },
+        {
+          "date": "2026-10-30",
+          "estado": "Disponible",
+          "regular": 1000,
+          "offer": null,
+          "offer2": null,
+          "lowest": 1000,
+          "promotion_1": null,
+          "promotion_2": null,
+          "source": "web",
+          "zone": "CAPITAL Y GBA",
+          "regular_from_history": false,
+          "regular_missing": false,
+          "rows": 1
+        },
+        {
+          "date": "2026-10-31",
+          "estado": "Disponible",
+          "regular": 1290,
+          "offer": null,
+          "offer2": null,
+          "lowest": 1290,
+          "promotion_1": null,
+          "promotion_2": null,
+          "source": "web",
+          "zone": "CAPITAL Y GBA",
+          "regular_from_history": false,
+          "regular_missing": false,
+          "rows": 1
+        }
+      ],
+      "flags": [
+        {
+          "rule": "regular_jump",
+          "date": "2026-10-31",
+          "value": 1290,
+          "reference": 1000,
+          "change_pct": 29,
+          "reference_date": "2026-10-30",
+          "detail": {
+            "direction": "up",
+            "thresholdPct": 20
+          },
+          "message": "El regular pasó de $1.000 (30/10) a $1.290 (+29 %)."
+        }
+      ],
+      "last_flag_date": "2026-10-31"
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 50,
+    "total": 2,
+    "totalPages": 1
+  },
+  "meta": {
+    "ts": "2026-12-15T13:00:00.000Z",
+    "window": {
+      "from": "2026-10-29",
+      "to": "2026-10-31",
+      "days": 3
+    },
+    "rules": {
+      "version": 1,
+      "options": {
+        "jumpPct": 20,
+        "dropPct": 10,
+        "peerDeviationPct": 50,
+        "minPeers": 2
+      },
+      "labels": {
+        "regular_jump": "Salto del regular",
+        "regular_drop_without_offer": "Regular que baja sin oferta",
+        "regular_inferred": "Regular de días atrás o vacío",
+        "offer_not_below_regular": "Oferta y regular invertidos",
+        "far_from_peers": "Lejos de las otras cadenas"
+      }
+    },
+    "summary": {
+      "series": 2,
+      "flagged_series": 2,
+      "by_rule": {
+        "regular_jump": 1,
+        "regular_drop_without_offer": 0,
+        "regular_inferred": 1,
+        "offer_not_below_regular": 0,
+        "far_from_peers": 0
+      }
+    },
+    "facets": {
+      "supermarkets": [
+        {
+          "id": "coto",
+          "cadena": "COTO",
+          "canal": "SPM NACIONAL",
+          "series": 1
+        },
+        {
+          "id": "maxi-carrefour",
+          "cadena": "MAXI CARREFOUR",
+          "canal": "MAY NACIONAL",
+          "series": 1
+        }
+      ],
+      "categories": [
+        {
+          "name": "AERO",
+          "series": 1
+        },
+        {
+          "name": "LAVANDINAS",
+          "series": 1
+        }
+      ]
+    }
+  }
+}

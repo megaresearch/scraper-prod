@@ -1540,6 +1540,141 @@ pinned so future runs auto-emit the same marker.
 
 ---
 
+## Price history
+
+Operator panel for the **historia de precios** view: the daily series of every
+product in every chain **as the client receives it**, with the price rules of
+[`src/shared/priceRules.ts`](./src/shared/priceRules.ts) marked on each day. Like
+`GET /v1/runs/:id/price-outliers` it is panel-only: it lives outside `/v1/data`,
+so a client-scoped key never reaches it.
+
+### `GET /v1/price-history`
+
+Reads the `client_base` view (all sources: web, magazine and in-store, after
+decisions 3 and 4) one day per query, plus the `raw_data` marks the view doesn't
+expose (`source`, `regular_from_history`, `regular_missing`) from
+`price_snapshots`. Every query is bounded to one day; the window is at most 90
+days and never starts before the client data floor (`2026-07-31`).
+
+A **series** is one product (EAN) in one chain and zone, the client's row key.
+When a chain has several rows for the same day and zone, the in-store row wins
+(decision 4), then the latest one; `rows` says how many there were. Visits in
+other zones (Maxi Consumo in Moreno, for example) are their own series, so a
+visit day doesn't read as a jump of the web series.
+
+**Rules** (defaults exported from `priceRules.ts`, echoed in `meta.rules`):
+
+| Rule                         | Fires when                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `regular_jump`               | The regular moves **more than 20%** against the previous day with a regular, up or down (decision 6).              |
+| `regular_drop_without_offer` | The regular drops **more than 10%** and the day has no struck price, offer or product promotion: the source may have dropped the struck price. |
+| `regular_inferred`           | The regular was carried from days back (`regular_from_history`) or left empty (`regular_missing`), decision 3.      |
+| `offer_not_below_regular`    | An offer column is equal to or above the regular.                                                                  |
+| `far_from_peers`             | The price is **50% or more** away from the median of the other chains of the same channel family (SPM/MAY) that day, with at least 2 other chains. |
+
+The 3 days before `from` are evaluated too, so the first day of the window can
+show a jump; only flags inside the window are returned. The whole window is
+computed once and cached for 10 minutes: changing filters or pages is served
+from memory. Against a full local dump, a cold 30-day window takes about 5.5 s
+and a 90-day one about 14.5 s with migration 045's index on `scraped_at`
+(about 7.5 s and 24.5 s without it); cached requests take a few milliseconds.
+
+#### Query
+
+| Param         | Default            | Meaning                                                                  |
+| ------------- | ------------------ | ------------------------------------------------------------------------ |
+| `days`        | `30`               | Days in the window, ending on `to` (1–90).                               |
+| `to`          | today (Buenos Aires) | Last day of the window, `YYYY-MM-DD`.                                  |
+| `supermarket` | —                  | Comma-separated chain ids (`maxi-carrefour,coto`).                       |
+| `category`    | —                  | Exact category, case- and accent-insensitive.                            |
+| `source`      | —                  | `web`, `revista` or `instore`: series with at least one day from it.     |
+| `search`      | —                  | Words that must all appear in the product name, brand or EAN.            |
+| `ean`         | —                  | Exact EAN (8–14 digits).                                                 |
+| `product_id`  | —                  | Master product id, for links from other screens (with `supermarket`, one series per zone). |
+| `flagged`     | `false`            | `true` keeps only series with at least one flag in the window.           |
+| `rule`        | —                  | Keeps only series flagged by this rule.                                  |
+| `page`, `limit` | `1`, `50`        | Pagination over series (`limit` ≤ 200).                                  |
+
+Series are sorted with the flagged ones first (most recent flag first), then by
+product name, chain and zone. `meta.summary` counts the series that match the
+chain/category/source/search filters, before `flagged` and `rule`, so the
+screen can show how many are flagged; `meta.facets` lists every chain and
+category in the window for the filter selects.
+
+#### Response — 200
+
+Each point is one day as the client receives it (`regular` is `Precio_Regular`,
+`offer` is `Precio_c_Oferta_1`). Each flag carries the value that fired it, the
+reference it was compared with (`reference`, `reference_date`), the change in
+percent and a sentence for the screen. See
+[`examples/api/price-history.json`](./examples/api/price-history.json).
+
+```json
+{
+  "data": [
+    {
+      "key": "maxi-carrefour|7790000000017|CAPITAL Y GBA",
+      "supermarket_id": "maxi-carrefour",
+      "cadena": "MAXI CARREFOUR",
+      "canal": "MAY NACIONAL",
+      "zone": "CAPITAL Y GBA",
+      "ean": "7790000000017",
+      "product_id": "7c1e2a40-0000-4000-8000-000000000017",
+      "product_name": "Desodorante de ambiente en aerosol 360 ml",
+      "category": "AERO",
+      "brand": "POETT",
+      "url": "https://comerciante.carrefour.com.ar/producto/ejemplo",
+      "sources": ["web"],
+      "points": [
+        {
+          "date": "2026-10-30", "estado": "Disponible",
+          "regular": 3229, "offer": 2199, "offer2": null, "lowest": 2199,
+          "promotion_1": "Folleto Maxi", "promotion_2": null,
+          "source": "web", "zone": "CAPITAL Y GBA",
+          "regular_from_history": true, "regular_missing": false, "rows": 1
+        }
+      ],
+      "flags": [
+        {
+          "rule": "regular_inferred",
+          "date": "2026-10-30",
+          "value": 3229,
+          "reference": 2199,
+          "change_pct": -31.9,
+          "reference_date": "2026-10-29",
+          "detail": { "kind": "from_history", "reason": "offer_badge", "daysBack": 1 },
+          "message": "La fuente mostró solo la oferta ($2.199): el regular $3.229 es el del 29/10."
+        }
+      ],
+      "last_flag_date": "2026-10-30"
+    }
+  ],
+  "pagination": { "page": 1, "limit": 50, "total": 1, "totalPages": 1 },
+  "meta": {
+    "ts": "...",
+    "window": { "from": "2026-10-29", "to": "2026-10-31", "days": 3 },
+    "rules": {
+      "version": 1,
+      "options": { "jumpPct": 20, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 },
+      "labels": { "regular_jump": "Salto del regular", "...": "..." }
+    },
+    "summary": {
+      "series": 1, "flagged_series": 1,
+      "by_rule": { "regular_jump": 0, "regular_drop_without_offer": 0, "regular_inferred": 1, "offer_not_below_regular": 0, "far_from_peers": 0 }
+    },
+    "facets": {
+      "supermarkets": [{ "id": "maxi-carrefour", "cadena": "MAXI CARREFOUR", "canal": "MAY NACIONAL", "series": 1 }],
+      "categories": [{ "name": "AERO", "series": 1 }]
+    }
+  }
+}
+```
+
+`400 INVALID_REQUEST` for `days` outside 1–90, a malformed `to` or an unknown
+`rule`.
+
+---
+
 ## Supermarket products
 
 ### `PATCH /v1/supermarket-products/:id/lifecycle`

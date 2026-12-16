@@ -285,7 +285,9 @@ stock, sin precio a la vista, o dado de baja). Solo se publican registros ya ver
 Los inconvenientes del relevamiento (por ejemplo, un sitio que ese día no respondió) no
 describen al producto y **no se publican como registros**. Por eso, un día en que un
 producto no se pudo relevar en una cadena no tiene registro de ese producto en esa cadena:
-la ausencia del registro indica que ese día no hay dato, no que el producto falte.
+la ausencia del registro indica que ese día no hay dato, no que el producto falte. Lo mismo
+pasa cuando la cadena oculta el producto ese día sin darlo de baja (por ejemplo, su página
+lleva al inicio del sitio): eso no alcanza para saber si tiene stock, y no hay registro.
 
 > **Recomendación:** filtrar por `Estado == "Disponible"` cuando solo se necesiten
 > precios efectivos; conservar los demás estados para conocer el motivo de los días sin

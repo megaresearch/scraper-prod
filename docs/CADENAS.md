@@ -29,7 +29,7 @@ El tipo de error decide qué ve el cliente, así que cada adapter lo elige con e
 | Tipo | Cuándo | Qué pasa después |
 | --- | --- | --- |
 | `product_not_found` | El sitio dice que el producto no existe: 404, catálogo vacío en todas las zonas o sucursales, fuera del catálogo | Es lo único que quien opera puede marcar "No encontrado" |
-| `region_unavailable` | El producto existe, pero el sitio lo esconde donde miramos (redirige al inicio o a una categoría, solo otra zona lo lista) | Queda oculto; quien opera lo puede marcar "Sin stock" |
+| `region_unavailable` | El producto existe, pero el sitio lo esconde donde miramos (redirige al inicio o a una categoría, solo otra zona lo lista) | Queda oculto, también con lifecycle `out_of_stock`: esconderlo no prueba que no haya stock. Quien opera lo puede marcar "Discontinuado", o forzar "Sin stock" si lo sabe |
 | `price_missing` | Está listado sin precio usable | Igual que el anterior |
 | Los demás | Red, bloqueo, captcha, página que no se pudo leer, error del sitio, un dato nuestro que falta (`unknown`) | Son fallas de carga: se reintentan o se recuperan, no se marcan |
 

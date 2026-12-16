@@ -7,6 +7,8 @@ import {
   countBy,
   isFalsePublishMarker,
   isFlagOverNetworkFailure,
+  isHiddenProductStoredError,
+  isMarkerOverHiddenProduct,
   isNetworkOrBlock,
   isWithinBounds,
   pageWasRead,
@@ -84,11 +86,90 @@ describe('isFlagOverNetworkFailure (c)', () => {
   });
 });
 
+describe('isHiddenProductStoredError / isMarkerOverHiddenProduct (f)', () => {
+  const err = (type: string | null, message: string | null = null) => ({ type, message });
+  const laAnonimaHome = err(
+    'product_not_found',
+    'La Anónima redirected https://supermercado.laanonimaonline.com/x/art_123/ to the homepage (article delisted or not in this sucursal)',
+  );
+  const atomoToCategory = err(
+    'product_not_found',
+    'Atomo redirected (status=301) to a different/absent product: https://atomoconviene.com/atomo-ecommerce/lavandina/43284-x.html -> https://atomoconviene.com/atomo-ecommerce/196-aerosoles',
+  );
+  const atomoToProduct = err(
+    'product_not_found',
+    'Atomo redirected (status=301) to a different/absent product: https://atomoconviene.com/atomo-ecommerce/a/1-x.html -> https://atomoconviene.com/atomo-ecommerce/a/2-y.html',
+  );
+
+  it('reads the hidden product from the error type, or from the old 404 messages', () => {
+    expect(isHiddenProductStoredError('carrefour', err('region_unavailable'))).toBe(true);
+    expect(
+      isHiddenProductStoredError(
+        'carrefour',
+        err('region_unavailable', 'Product not listed in the default zone but listed in another (CABA 1414: listed) (default error: x)'),
+      ),
+    ).toBe(true);
+    expect(isHiddenProductStoredError('la-anonima', err('price_missing', 'La Anónima JSON-LD has no usable price (sku=1)'))).toBe(true);
+    expect(isHiddenProductStoredError('maxi-carrefour', err('price_missing'))).toBe(true);
+    expect(isHiddenProductStoredError('la-anonima', laAnonimaHome)).toBe(true);
+    expect(isHiddenProductStoredError('atomo', atomoToCategory)).toBe(true);
+    expect(isHiddenProductStoredError('atomo', atomoToProduct)).toBe(false);
+    expect(isHiddenProductStoredError('atomo', err('product_not_found', 'Atomo returned 404 for https://atomoconviene.com/x.html'))).toBe(false);
+    expect(
+      isHiddenProductStoredError('atomo', err('product_not_found', "Atomo redirected (status=301) — product likely doesn't exist: https://atomoconviene.com/x.html")),
+    ).toBe(false);
+    expect(
+      isHiddenProductStoredError('maxi-carrefour', err('product_not_found', 'Maxi Carrefour: not stocked at any of the 11 seeded sucursal(es)')),
+    ).toBe(false);
+    // Old messages of those types that meant something else.
+    expect(
+      isHiddenProductStoredError(
+        'dia',
+        err(
+          'region_unavailable',
+          'Product not available in the default zone or any of 10 fallback zones (default error: Dia catalog returned empty result for productId=1)',
+        ),
+      ),
+    ).toBe(false);
+    expect(isHiddenProductStoredError('changomas', err('price_missing', 'Changomas offer has no usable price (productId=1)'))).toBe(false);
+    expect(
+      isHiddenProductStoredError('mercadolibre', err('price_missing', 'MercadoLibre MLA1 is out of stock (no active seller offer)')),
+    ).toBe(false);
+    // The message is only read for the chain it belongs to.
+    expect(isHiddenProductStoredError('atomo', laAnonimaHome)).toBe(false);
+    expect(isHiddenProductStoredError('la-anonima', err('product_not_found'))).toBe(false);
+    expect(isHiddenProductStoredError('la-anonima', err(null))).toBe(false);
+    expect(isHiddenProductStoredError('la-anonima', undefined)).toBe(false);
+  });
+
+  const flag = (status: string, storedErrorType: string | null = null) => ({ status, source: 'operator_flag', storedErrorType });
+  const publish = (status: string) => ({ status, source: 'publish_reconcile', storedErrorType: 'region_unavailable' });
+
+  it('turns "No encontrado" and "Sin stock" over a hidden product, not "Discontinuado"', () => {
+    expect(isMarkerOverHiddenProduct(flag('not_found'), 'la-anonima', laAnonimaHome, [laAnonimaHome])).toBe(true);
+    expect(isMarkerOverHiddenProduct(flag('out_of_stock'), 'carrefour', err('region_unavailable'), [])).toBe(true);
+    expect(isMarkerOverHiddenProduct(publish('out_of_stock'), 'carrefour', err('region_unavailable'), [])).toBe(true);
+    expect(isMarkerOverHiddenProduct(flag('delisted'), 'carrefour', err('region_unavailable'), [])).toBe(false);
+    expect(isMarkerOverHiddenProduct(flag('scrape_failed'), 'carrefour', err('region_unavailable'), [])).toBe(false);
+    expect(isMarkerOverHiddenProduct(flag('not_found'), 'atomo', atomoToProduct, [])).toBe(false);
+  });
+
+  it('keeps a flag written with the new dialog, which stores its error', () => {
+    expect(isMarkerOverHiddenProduct(flag('out_of_stock', 'region_unavailable'), 'carrefour', err('region_unavailable'), [])).toBe(false);
+  });
+
+  it('keeps the mark when an attempt of the day found the product really gone', () => {
+    const real404 = err('product_not_found', 'Atomo returned 404 for https://atomoconviene.com/x.html');
+    expect(isMarkerOverHiddenProduct(flag('not_found'), 'atomo', atomoToCategory, [real404, atomoToCategory])).toBe(false);
+    expect(isMarkerOverHiddenProduct(flag('not_found'), 'atomo', atomoToCategory, [err('network_error'), atomoToCategory])).toBe(true);
+  });
+});
+
 describe('arguments', () => {
   it('picks actions, all by default', () => {
-    expect([...parseActions(undefined)]).toEqual(['a', 'b', 'c', 'd', 'e']);
-    expect([...parseActions('c, A')].sort()).toEqual(['a', 'c']);
-    expect(() => parseActions('a,f')).toThrow(/f/);
+    expect([...parseActions(undefined)]).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    expect([...parseActions('c, A, f')].sort()).toEqual(['a', 'c', 'f']);
+    expect(() => parseActions('a,g')).toThrow(/g/);
   });
 
   it('bounds UTC days, both inclusive', () => {

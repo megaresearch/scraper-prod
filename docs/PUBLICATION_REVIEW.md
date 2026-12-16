@@ -176,7 +176,11 @@ content error** — `product_not_found`, `region_unavailable`, `price_missing`
 (`CONTENT_ERROR_TYPES` in `src/shared/errors.ts`): the page said something about
 the product. A load failure (network, block, login, site error, `selector_failed`,
 `parse_failed`, no type) stays `scrape_failed` whatever the lifecycle, because a
-page that didn't load says nothing about the product.
+page that didn't load says nothing about the product. An `out_of_stock`
+lifecycle only applies to a `product_not_found`: a product the chain hides
+(`region_unavailable`, `price_missing`) stays `scrape_failed`, because hiding
+it is not known to mean out of stock (decided 16/12/2026: the client gets no
+row that day). A `delisted` lifecycle applies to every content error.
 
 The lifecycle goes back to `active` by itself: when a run scrapes a price
 (`status='ok'`, not a manual, marker or phantom row) for a product in
@@ -261,9 +265,10 @@ async function publishRun(runId: string, publishedBy: string) {
   //    error of the product's last failed attempt of the day:
   //    - load failure (not in CONTENT_ERROR_TYPES)   → 'scrape_failed'
   //    - mapping.lifecycle_status === 'delisted'     → status='delisted'
-  //    - mapping.lifecycle_status === 'out_of_stock' → status='out_of_stock'
-  //    - error_type === 'product_not_found'          → 'not_found'
-  //    - otherwise                                   → 'scrape_failed'
+  //    - error_type === 'product_not_found'          → 'out_of_stock' with
+  //      lifecycle 'out_of_stock', else 'not_found'
+  //    - otherwise (a hidden product: region_unavailable, price_missing,
+  //      whatever the lifecycle)                     → 'scrape_failed'
   //    price = NULL, in_stock = false, scrape_run_id = the day's run,
   //    tier_used = 'marker', scraped_at on the run's UTC day,
   //    raw_data = { source, error_type, error_message (short), note }

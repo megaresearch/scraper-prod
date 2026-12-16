@@ -76,9 +76,12 @@ export const RUN_MARKER_SOURCES = ['operator_flag', 'publish_reconcile'] as cons
  * no error type: see CONTENT_ERROR_TYPES) says nothing about the product, so
  * it is always an internal 'scrape_failed', hidden from the client, whatever
  * the mapping's lifecycle. With a content error:
- *   - a delisted/out_of_stock mapping lifecycle wins (it's a known real state);
- *   - a 404 ('product_not_found') maps to 'not_found';
- *   - anything else stays 'scrape_failed'.
+ *   - a delisted mapping lifecycle wins (it's a known real state);
+ *   - a 404 ('product_not_found') is 'out_of_stock' on an out_of_stock
+ *     mapping, else 'not_found';
+ *   - a product the chain hides ('region_unavailable', 'price_missing') stays
+ *     'scrape_failed' even on an out_of_stock mapping: hiding it is not known
+ *     to mean "Sin stock" (isHiddenProductError).
  */
 export function markerStatusForGap(
   lifecycle: string | null | undefined,
@@ -86,8 +89,7 @@ export function markerStatusForGap(
 ): SnapshotStatus {
   if (!isContentError(errorType)) return 'scrape_failed';
   if (lifecycle === 'delisted') return 'delisted';
-  if (lifecycle === 'out_of_stock') return 'out_of_stock';
-  if (errorType === 'product_not_found') return 'not_found';
+  if (errorType === 'product_not_found') return lifecycle === 'out_of_stock' ? 'out_of_stock' : 'not_found';
   return 'scrape_failed';
 }
 

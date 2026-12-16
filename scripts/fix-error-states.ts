@@ -27,14 +27,22 @@
  *      endpoint now dates them. Before, the client saw Saturday's
  *      "No encontrado" on Monday, next to Monday's own, and nothing on
  *      Saturday.
+ *   f  Hidden products: 'not_found' / 'out_of_stock' markers (by hand or at
+ *      publish) whose original error is of a product the chain hides without
+ *      taking it down (region_unavailable, price_missing, and the old 404s
+ *      that were the same thing; not the old messages of those types that
+ *      meant something else: scripts/lib/errorStates.ts) → 'scrape_failed'.
+ *      Decided 16/12/2026: a hidden product gets no row that day, and the
+ *      history is corrected too. 'delisted' stays, and so does a flag that
+ *      stores its error (forced on purpose with the new flag dialog).
  *
  *   npx tsx --env-file=.env scripts/fix-error-states.ts [--apply]
- *     [--acciones=a,b,c,d,e] [--desde=AAAA-MM-DD] [--hasta=AAAA-MM-DD]
+ *     [--acciones=a,b,c,d,e,f] [--desde=AAAA-MM-DD] [--hasta=AAAA-MM-DD]
  *
  * Without --apply nothing is written. --desde / --hasta (UTC days, inclusive)
- * bound b, c and e by the row's day and d by the day of the run; a takes no
- * dates. b and c keep the old status in raw_data.status_before_fix, and e the
- * old date in raw_data.scraped_at_before_fix.
+ * bound b, c, e and f by the row's day and d by the day of the run; a takes
+ * no dates. b, c and f keep the old status in raw_data.status_before_fix, and
+ * e the old date in raw_data.scraped_at_before_fix.
  *
  * Every row it changes goes to the change log, before and after
  * (correcciones/, gitignored: client data). The output only has counts.
@@ -45,6 +53,7 @@ import {
   latestFailureByProduct,
   loadFamilyFailedAttempts,
   publishRun,
+  RUN_MARKER_SOURCES,
   shortErrorMessage,
   type FailedAttempt,
 } from '../src/orchestrator/publish.js';
@@ -59,8 +68,10 @@ import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
 import {
   countBy,
+  HIDDEN_PRODUCT_MARKER_STATUSES,
   isFalsePublishMarker,
   isFlagOverNetworkFailure,
+  isMarkerOverHiddenProduct,
   isNetworkOrBlock,
   isWithinBounds,
   parseActions,
@@ -68,6 +79,7 @@ import {
   PUBLISH_MARKER_STATUSES,
   redatedMarkerAt,
   type DayBounds,
+  type StoredError,
 } from './lib/errorStates.js';
 
 const SCRIPT = 'fix-error-states';
@@ -256,24 +268,28 @@ async function actionPublishMarkers(): Promise<void> {
   }
 }
 
-async function actionOperatorFlags(): Promise<void> {
-  console.log('\n== c. "No encontrado" a mano sobre una falla de red o un bloqueo → scrape_failed');
-  const rows = await loadMarkers('operator_flag', ['not_found']);
-  const chains = await chainsOf(rows.map((r) => r.supermarket_product_id));
-  print('marcas "No encontrado" a mano', rows.length);
+interface OriginalErrors {
+  /** The marker's original error: the one it stores, or the product's last failed attempt of the day before it. */
+  errorOf: Map<number, StoredError>;
+  /** Every error of the product's failed attempts of the day before the marker. */
+  dayErrorsOf: Map<number, StoredError[]>;
+  withoutRun: number;
+}
 
-  // The original error: stored on the flag (flags written from now on), or
-  // the last failed attempt of the day in the flagged run's family.
-  const errorOf = new Map<number, { type: string | null; message: string | null }>();
-  // Every error of the product's failed attempts of the day before the flag.
-  const dayErrorsOf = new Map<number, Array<string | null>>();
+/**
+ * The error behind each marker, as the flag endpoint now stores it: the one
+ * on the marker (flags written from now on; publish markers keep the type
+ * only, and the message comes from the attempt), or the product's last
+ * failed attempt of the day in the marked run's family, among the attempts
+ * that had started by the mark (a recovery after the mark doesn't change what
+ * the operator was looking at).
+ */
+async function loadOriginalErrors(rows: MarkerSnapshot[]): Promise<OriginalErrors> {
+  const errorOf = new Map<number, StoredError>();
+  const dayErrorsOf = new Map<number, StoredError[]>();
   const toLookUp = new Map<string, MarkerSnapshot[]>();
   let withoutRun = 0;
   for (const r of rows) {
-    const stored = stringField(r.raw_data, 'error_type');
-    if (stored) {
-      errorOf.set(r.id, { type: stored, message: stringField(r.raw_data, 'error_message') });
-    }
     if (r.scrape_run_id) {
       const list = toLookUp.get(r.scrape_run_id) ?? [];
       list.push(r);
@@ -282,9 +298,6 @@ async function actionOperatorFlags(): Promise<void> {
       withoutRun++;
     }
   }
-  // What the flag endpoint would have stored at the time of the flag: the
-  // attempts that had started by then (a recovery run after the flag doesn't
-  // change what the operator was looking at).
   await forEachLimit([...toLookUp.entries()], 4, async ([runId, list]) => {
     const family = await loadRunFamily(runId);
     if (!family) return;
@@ -296,19 +309,46 @@ async function actionOperatorFlags(): Promise<void> {
       byMapping.set(a.supermarket_product_id, own);
     }
     for (const r of list) {
-      const flaggedAt = Date.parse(r.scraped_at);
+      const markedAt = Date.parse(r.scraped_at);
       const before = (byMapping.get(r.supermarket_product_id) ?? []).filter(
-        (a) => Date.parse(a.started_at) < flaggedAt,
+        (a) => Date.parse(a.started_at) < markedAt,
       );
       dayErrorsOf.set(
         r.id,
-        before.filter((a) => isWithinDay(a.started_at, family.day)).map((a) => a.error_type),
+        before
+          .filter((a) => isWithinDay(a.started_at, family.day))
+          .map((a) => ({ type: a.error_type, message: a.error_message })),
       );
-      if (errorOf.has(r.id)) continue;
-      const f = latestFailureByProduct(before, family.day).get(r.supermarket_product_id);
-      errorOf.set(r.id, { type: f?.error_type ?? null, message: f?.error_message ?? null });
+      const last = latestFailureByProduct(before, family.day).get(r.supermarket_product_id);
+      const storedType = stringField(r.raw_data, 'error_type');
+      if (storedType) {
+        errorOf.set(r.id, {
+          type: storedType,
+          message:
+            stringField(r.raw_data, 'error_message') ??
+            (last?.error_type === storedType ? (last.error_message ?? null) : null),
+        });
+      } else {
+        errorOf.set(r.id, { type: last?.error_type ?? null, message: last?.error_message ?? null });
+      }
     }
   });
+  // Markers without a run (or whose run is gone) keep only what they store.
+  for (const r of rows) {
+    if (errorOf.has(r.id)) continue;
+    const storedType = stringField(r.raw_data, 'error_type');
+    if (storedType) errorOf.set(r.id, { type: storedType, message: stringField(r.raw_data, 'error_message') });
+  }
+  return { errorOf, dayErrorsOf, withoutRun };
+}
+
+async function actionOperatorFlags(): Promise<void> {
+  console.log('\n== c. "No encontrado" a mano sobre una falla de red o un bloqueo → scrape_failed');
+  const rows = await loadMarkers('operator_flag', ['not_found']);
+  const chains = await chainsOf(rows.map((r) => r.supermarket_product_id));
+  print('marcas "No encontrado" a mano', rows.length);
+
+  const { errorOf, dayErrorsOf, withoutRun } = await loadOriginalErrors(rows);
   if (withoutRun > 0) print('sin corrida (no se pueden cruzar)', withoutRun);
   print(
     'error original de las marcas',
@@ -320,7 +360,7 @@ async function actionOperatorFlags(): Promise<void> {
     isFlagOverNetworkFailure(
       { status: r.status, source: 'operator_flag' },
       errorOf.get(r.id)?.type,
-      dayErrorsOf.get(r.id) ?? [],
+      (dayErrorsOf.get(r.id) ?? []).map((e) => e.type),
     ),
   );
   print('con error original de red o bloqueo', onNetwork.length);
@@ -342,6 +382,42 @@ async function actionOperatorFlags(): Promise<void> {
       'operator_flag_over_network_failure',
       chains.get(r.supermarket_product_id),
     );
+  }
+}
+
+// =============================================================================
+// f. Markers over a product the chain hides
+// =============================================================================
+
+async function actionHiddenProducts(): Promise<void> {
+  console.log('\n== f. "No encontrado" y "Sin stock" de productos que la cadena esconde → scrape_failed');
+  for (const source of RUN_MARKER_SOURCES) {
+    const rows = await loadMarkers(source, HIDDEN_PRODUCT_MARKER_STATUSES);
+    const chains = await chainsOf(rows.map((r) => r.supermarket_product_id));
+    const { errorOf, dayErrorsOf, withoutRun } = await loadOriginalErrors(rows);
+    const chainOf = (r: MarkerSnapshot) => chains.get(r.supermarket_product_id) ?? '?';
+    const chosen = rows.filter((r) =>
+      isMarkerOverHiddenProduct(
+        { status: r.status, source, storedErrorType: stringField(r.raw_data, 'error_type') },
+        chains.get(r.supermarket_product_id),
+        errorOf.get(r.id),
+        dayErrorsOf.get(r.id) ?? [],
+      ),
+    );
+    print(`f ${source}: marcas`, rows.length);
+    if (withoutRun > 0) print(`f ${source}: sin corrida`, withoutRun);
+    print(`f ${source}: scrape_failed`, chosen.length);
+    print(`f ${source}: por cadena y estado`, countBy(chosen, (r) => `${chainOf(r)} ${r.status}`));
+    print(`f ${source}: por error`, countBy(chosen, (r) => errorOf.get(r.id)?.type ?? '?'));
+    for (const r of chosen) {
+      const error = errorOf.get(r.id);
+      await toScrapeFailed(
+        r,
+        { error_type: error?.type ?? null, error_message: shortErrorMessage(error?.message) },
+        'marker_over_hidden_product',
+        chains.get(r.supermarket_product_id),
+      );
+    }
   }
 }
 
@@ -459,7 +535,6 @@ async function actionRecoveries(): Promise<void> {
 // e. Markers dated on another day than their run's
 // =============================================================================
 
-const MARKER_SOURCES = ['operator_flag', 'publish_reconcile'] as const;
 const ANY_MARKER_STATUS = ['out_of_stock', 'not_found', 'delisted', 'no_price', 'scrape_failed'] as const;
 
 async function actionMarkerDates(): Promise<void> {
@@ -473,7 +548,7 @@ async function actionMarkerDates(): Promise<void> {
     return rootDays.get(runId)!;
   };
 
-  for (const source of MARKER_SOURCES) {
+  for (const source of RUN_MARKER_SOURCES) {
     const rows = await loadMarkers(source, ANY_MARKER_STATUS);
     const chains = await chainsOf(rows.map((r) => r.supermarket_product_id));
     const moved: { row: MarkerSnapshot; to: string; day: string }[] = [];
@@ -521,6 +596,7 @@ async function main(): Promise<void> {
   if (actions.has('a')) await actionLifecycle();
   if (actions.has('b')) await actionPublishMarkers();
   if (actions.has('c')) await actionOperatorFlags();
+  if (actions.has('f')) await actionHiddenProducts();
   if (actions.has('d')) await actionRecoveries();
   if (actions.has('e')) await actionMarkerDates();
   await changeLog.close();

@@ -2,11 +2,12 @@
  * Pure pieces of scripts/fix-error-states.ts: which stored rows got a status
  * the error behind them doesn't support, and the script's arguments.
  */
-import { errorKind, isContentError } from '../../src/shared/errors.js';
+import { isAtomoListingUrl } from '../../src/adapters/atomo.js';
+import { errorKind, isContentError, isHiddenProductError } from '../../src/shared/errors.js';
 import type { UtcDay } from '../../src/shared/runFamily.js';
 
-export type FixAction = 'a' | 'b' | 'c' | 'd' | 'e';
-export const FIX_ACTIONS: readonly FixAction[] = ['a', 'b', 'c', 'd', 'e'];
+export type FixAction = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
+export const FIX_ACTIONS: readonly FixAction[] = ['a', 'b', 'c', 'd', 'e', 'f'];
 
 /**
  * Where a marker written on another day than its run's belongs: the timestamp
@@ -90,13 +91,98 @@ export function isFlagOverNetworkFailure(
   return true;
 }
 
-/** `--acciones=a,c` → {a, c}; none → all four. */
+/** An error as stored on an attempt (or on a marker, from the flag endpoint on). */
+export interface StoredError {
+  type: string | null;
+  message: string | null;
+}
+
+/** Client-visible statuses that a hidden product doesn't support (f). 'delisted' is known: it stays. */
+export const HIDDEN_PRODUCT_MARKER_STATUSES = ['not_found', 'out_of_stock'] as const;
+
+/**
+ * Old messages of the hidden-product types that meant something else, and
+ * so don't say the chain hid the product:
+ *   - the old VTEX zone sweep's region_unavailable when NO zone listed the
+ *     product (today product_not_found);
+ *   - VTEX's "offer has no usable price": the old code gave it to an offer
+ *     marked unavailable too (today out of stock), and its message didn't
+ *     change;
+ *   - Mercado Libre's "out of stock (no active seller offer)" (today out of
+ *     stock).
+ */
+const NOT_HIDDEN_MESSAGES: readonly RegExp[] = [
+  /not available in the default zone or any of \d+ fallback zones/i,
+  /offer has no usable price/i,
+  /out of stock \(no active seller offer\)/i,
+];
+
+/**
+ * Whether a stored error is of a product the chain hides without taking it
+ * down: today's `region_unavailable` / `price_missing` (but not the old
+ * messages of NOT_HIDDEN_MESSAGES), and the 404s the old adapters gave the
+ * same situation, read from their message:
+ *   - La Anónima: a redirect to the homepage ("… to the homepage (article
+ *     delisted or not in this sucursal)"), today `region_unavailable`;
+ *   - Átomo: a 301 to a category listing or the home ("… to a
+ *     different/absent product: <from> -> <to>"), today `region_unavailable`.
+ * Not Átomo's older "product likely doesn't exist: <url>" (the message has no
+ * destination) nor Maxi Carrefour's "not stocked at any … sucursal(es)" (it
+ * was the same for a hidden price and for an empty page): they stay.
+ */
+export function isHiddenProductStoredError(chain: string | null | undefined, error: StoredError | null | undefined): boolean {
+  if (!error?.type) return false;
+  if (isHiddenProductError(error.type)) {
+    const message = error.message ?? '';
+    return !NOT_HIDDEN_MESSAGES.some((re) => re.test(message));
+  }
+  if (error.type !== 'product_not_found' || !error.message) return false;
+  if (chain === 'la-anonima') return /\bto the homepage\b/i.test(error.message);
+  if (chain === 'atomo') {
+    const m = /to a different\/absent product: \S+ -> (\S+)/.exec(error.message);
+    return m ? isAtomoListingUrl(m[1]!) : false;
+  }
+  return false;
+}
+
+export interface HiddenMarkerRow {
+  status: string;
+  source: string | null;
+  /** The error type the marker stores: operator flags store it from the flag endpoint's change on. */
+  storedErrorType: string | null;
+}
+
+/**
+ * (f) A "No encontrado" or "Sin stock" marker (by hand or at publish) over a
+ * product the chain hid: decided 16/12/2026, a hidden product gets no row
+ * that day. It stays when:
+ *   - an attempt of the day before the mark found the product really gone (a
+ *     404 that isn't a hidden product);
+ *   - it is an operator flag that stores its error: written with the new flag
+ *     dialog, where "Sin stock" over a hidden product is forced on purpose.
+ */
+export function isMarkerOverHiddenProduct(
+  row: HiddenMarkerRow,
+  chain: string | null | undefined,
+  originalError: StoredError | null | undefined,
+  dayErrors: Iterable<StoredError>,
+): boolean {
+  if (!(HIDDEN_PRODUCT_MARKER_STATUSES as readonly string[]).includes(row.status)) return false;
+  if (row.source === 'operator_flag' && row.storedErrorType) return false;
+  if (!isHiddenProductStoredError(chain, originalError)) return false;
+  for (const e of dayErrors) {
+    if (e.type === 'product_not_found' && !isHiddenProductStoredError(chain, e)) return false;
+  }
+  return true;
+}
+
+/** `--acciones=a,c` → {a, c}; none → all of them. */
 export function parseActions(arg: string | undefined): Set<FixAction> {
   if (arg === undefined || arg.trim() === '') return new Set(FIX_ACTIONS);
   const out = new Set<FixAction>();
   for (const part of arg.split(',').map((p) => p.trim().toLowerCase()).filter(Boolean)) {
     if (!(FIX_ACTIONS as readonly string[]).includes(part)) {
-      throw new Error(`Acción desconocida: "${part}" (son a, b, c, d y e)`);
+      throw new Error(`Acción desconocida: "${part}" (son a, b, c, d, e y f)`);
     }
     out.add(part as FixAction);
   }

@@ -42,7 +42,9 @@ describe('markerStatusForGap', () => {
     ['delisted', 'auth_required', 'scrape_failed'],
     ['out_of_stock', null, 'scrape_failed'],
     ['out_of_stock', 'product_not_found', 'out_of_stock'],
-    ['out_of_stock', 'region_unavailable', 'out_of_stock'],
+    ['out_of_stock', 'region_unavailable', 'scrape_failed'],
+    ['out_of_stock', 'price_missing', 'scrape_failed'],
+    ['delisted', 'region_unavailable', 'delisted'],
     ['delisted', 'price_missing', 'delisted'],
     ['active', 'product_not_found', 'not_found'],
     ['active', 'region_unavailable', 'scrape_failed'],
@@ -216,7 +218,7 @@ function seed() {
       job('root', 'fixed-by-chain', 'failed', '2026-11-24T09:01:00.000Z', 'rate_limited'),
       job('root', 'fixed-next-day', 'failed', '2026-11-24T09:02:00.000Z', 'product_not_found'),
       job('root', 'blocked-later', 'failed', '2026-11-24T09:03:00.000Z', 'region_unavailable'),
-      job('root', 'content-oos', 'failed', '2026-11-24T09:04:00.000Z', 'price_missing'),
+      job('root', 'content-oos', 'failed', '2026-11-24T09:04:00.000Z', 'product_not_found'),
       job('root', 'flagged-late', 'failed', '2026-11-24T09:05:00.000Z', 'network_error'),
       job('root', 'priced', 'success', '2026-11-24T09:06:00.000Z'),
       job('rec', 'fixed-by-chain', 'failed', '2026-11-24T13:01:00.000Z', 'rate_limited'),
@@ -268,7 +270,7 @@ describe('computeRunReview over the recovery tree', () => {
       resolved_status: 'scrape_failed',
     });
     expect(byId.get('content-oos')).toMatchObject({
-      error_type: 'price_missing',
+      error_type: 'product_not_found',
       error_kind: 'content',
       resolved_status: 'out_of_stock',
     });

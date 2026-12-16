@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isMlBlockPage, parseMlPdp } from './mercadolibre-pdp.js';
+import { assertPdpSeller, isMlBlockPage, parseMlPdp } from './mercadolibre-pdp.js';
 
 /** Minimal PDP built from the real 2026-11-24 markup (Trenet, Ecomodico pin). */
 function pdp(opts: {
@@ -76,6 +76,40 @@ describe('parseMlPdp', () => {
 
   it('returns null without a priced JSON-LD offer', () => {
     expect(parseMlPdp('<html><title>Trenet</title><p>Continuar</p></html>')).toBeNull();
+  });
+});
+
+describe('assertPdpSeller', () => {
+  const ecomodico = { id: 179907718, name: 'Ecomodico' };
+  const where = { url: 'https://www.mercadolibre.com.ar/p/MLA60125032?item_id=MLA2546019306', pinnedItemId: 'MLA2546019306' };
+
+  it('accepts the pinned seller', () => {
+    const o = parseMlPdp(pdp({ price: 10378 }))!;
+    expect(() => assertPdpSeller(o, ecomodico, where)).not.toThrow();
+  });
+
+  it('is selector_failed when the page no longer says which seller it shows', () => {
+    const page = pdp({ price: 10378 }).replace('"seller_id":', '"sellerId":');
+    const o = parseMlPdp(page)!;
+    expect(o.sellerId).toBeUndefined();
+    expect(() => assertPdpSeller(o, ecomodico, where)).toThrow(
+      expect.objectContaining({ type: 'selector_failed' }),
+    );
+  });
+
+  it('is product_not_found saying another seller sells it', () => {
+    const o = parseMlPdp(pdp({ price: 10460.98, sellerId: 3267790336, itemId: 'MLA1111111111' }))!;
+    let err: unknown;
+    try {
+      assertPdpSeller(o, ecomodico, where);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toMatchObject({ type: 'product_not_found' });
+    expect((err as Error).message).toBe(
+      'MercadoLibre: sold by another seller (seller 3267790336, item MLA1111111111), not Ecomodico; ' +
+        'ML did not show the pinned listing MLA2546019306',
+    );
   });
 });
 

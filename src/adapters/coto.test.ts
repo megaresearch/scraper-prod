@@ -126,3 +126,38 @@ describe('parseCotoResponse — financing (dtoDescuentosMediosPago)', () => {
     expect(flat.unit_discount).toBeNull();
   });
 });
+
+// The json-ld says InStock for every product; the site reads `product.sDisp_200`
+// ("1004" = available) and shows "Producto no disponible por el momento" otherwise.
+describe('parseCotoResponse — stock (product.sDisp_200)', () => {
+  const base = {
+    'product.displayName': ['Insecticida aerosol 380 ml'],
+    'sku.dtoPrice': ['{"id":"pl200_x","skuId":"skux","precioLista":5000.0,"precio":13157.89}'],
+    'product.dtoDescuentos': ['[]'],
+  };
+
+  it('"1004" is in stock', () => {
+    const res = parseCotoResponse(cotoResponse({ ...base, 'product.sDisp_200': ['1004'] }), ctx);
+    expect(res.inStock).toBe(true);
+  });
+
+  it('"1001" is out of stock even when the json-ld says InStock', () => {
+    const res = parseCotoResponse(
+      cotoResponse({ ...base, 'product.sDisp_200': ['1001'], 'product.sDisp_091': ['1004'] }),
+      ctx,
+    );
+    expect(res.inStock).toBe(false);
+    expect(res.price).toBe(5000);
+  });
+
+  it('without the flag, falls back to the json-ld', () => {
+    const res = parseCotoResponse(cotoResponse(base), ctx);
+    expect(res.inStock).toBe(true);
+
+    const outOfStock = cotoResponse(base);
+    outOfStock.contents[0]!.Main[0]!['json-ld'] = JSON.stringify({
+      offers: { availability: 'https://schema.org/OutOfStock', priceCurrency: 'ARS' },
+    });
+    expect(parseCotoResponse(outOfStock, ctx).inStock).toBe(false);
+  });
+});

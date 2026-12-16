@@ -226,6 +226,42 @@ const MAMI_TLS = { ca: tlsCaWithIntermediates(SECTIGO_PUBLIC_SERVER_AUTH_CA_DV_R
 // Pooled direct agent (no proxy configured) carrying MAMI_TLS.
 let directAgent: Agent | undefined;
 
+/**
+ * How long after a 5xx a "not found" from Super Mami is not believed.
+ *
+ * While the site fails with 5xx it also answers 404s, and product pages
+ * without the product, for products that exist: on 16/07 and 14/12 the worker's
+ * third attempt got a 404 after two failed ones, and every such product had a
+ * price later that day. The worker runs in one process and retries 10 minutes
+ * apart, so a module-level clock sees the earlier attempts.
+ */
+export const MAMI_NOT_FOUND_DISTRUST_MS = 30 * 60_000;
+
+/** Remembers the last 5xx and turns a "not found" seen soon after into a load failure. */
+export function createMamiNotFoundGuard(windowMs: number = MAMI_NOT_FOUND_DISTRUST_MS) {
+  let lastServerErrorAt: number | undefined;
+  return {
+    noteServerError(now: number = Date.now()): void {
+      lastServerErrorAt = now;
+    },
+    /** `product_not_found`, or `site_server_error` when a 5xx came less than `windowMs` ago. */
+    notFound(message: string, httpStatus?: number, now: number = Date.now()): ScrapeError {
+      const options = httpStatus !== undefined ? { httpStatus } : undefined;
+      if (lastServerErrorAt !== undefined && now - lastServerErrorAt < windowMs) {
+        const minutes = Math.round((now - lastServerErrorAt) / 60_000);
+        return new ScrapeError(
+          'site_server_error',
+          `${message}, ${minutes} min after a 5xx from Super Mami: not trusted as "not found"`,
+          options,
+        );
+      }
+      return new ScrapeError('product_not_found', message, options);
+    },
+  };
+}
+
+const notFoundGuard = createMamiNotFoundGuard();
+
 /** Pooled dispatcher for Mami: the AR proxy when enabled, else a direct agent. */
 function mamiDispatcher(): Dispatcher {
   const proxied = getProxyDispatcher('mami', MAMI_TLS);
@@ -290,9 +326,7 @@ async function fetchMamiText(
       }
 
       if (res.status === 404) {
-        throw new ScrapeError('product_not_found', `Super Mami returned 404 for ${url}`, {
-          httpStatus: 404,
-        });
+        throw notFoundGuard.notFound(`Super Mami returned 404 for ${url}`, 404);
       }
       if (res.status === 429) {
         throw new ScrapeError('rate_limited', `Super Mami returned 429`, {
@@ -300,6 +334,7 @@ async function fetchMamiText(
         });
       }
       if (res.status >= 500) {
+        notFoundGuard.noteServerError();
         throw new ScrapeError('site_server_error', `Super Mami returned ${res.status}`, {
           httpStatus: res.status,
         });
@@ -525,7 +560,13 @@ export const mamiAdapter: SupermarketAdapter = {
     const jsonUrl = toJsonUrl(ctx.externalUrl);
     ctx.logger.debug({ jsonUrl }, 'fetching Super Mami JSON');
     const body = await fetchMami(jsonUrl, ctx.signal, REQUEST_TIMEOUT_MS);
-    const result = parseMamiResponse(body, ctx);
+    let result: ScrapeResult;
+    try {
+      result = parseMamiResponse(body, ctx);
+    } catch (err) {
+      if (err instanceof ScrapeError && err.type === 'product_not_found') throw notFoundGuard.notFound(err.message);
+      throw err;
+    }
     const jsonPrice = result.price;
 
     // The HTML price-block figure is what the PDP shows, so it wins as `price`
@@ -552,12 +593,39 @@ export const mamiAdapter: SupermarketAdapter = {
 // Pure parser — separated from `scrape` for unit testing against fixtures.
 // =============================================================================
 
+/**
+ * True when Endeca rendered our product's page with no product in it: the
+ * page resolves our record id (`/_/A-<id>`) and its `ProductDetailN` slot is
+ * an empty list. That is Endeca saying the record is not in the catalog, the
+ * same as its 404. Out of stock is not this: those still come, as "Agotado".
+ * Any other shape without a price is a page we can't read (selector_failed).
+ */
+export function isMamiProductMissing(body: unknown, externalId: string): boolean {
+  const page = body as {
+    contents?: Array<{ ProductDetailN?: unknown }>;
+    canonicalLink?: { recordState?: unknown };
+    'endeca:siteState'?: { contentPath?: unknown };
+  };
+  const slot = page?.contents?.[0]?.ProductDetailN;
+  if (!Array.isArray(slot) || slot.length > 0) return false;
+  const record = `/_/A-${externalId}`.toLowerCase();
+  return [page.canonicalLink?.recordState, page['endeca:siteState']?.contentPath].some(
+    (v) => typeof v === 'string' && v.toLowerCase().includes(record),
+  );
+}
+
 export function parseMamiResponse(
   body: unknown,
   ctx: Pick<ScrapeContext, 'externalId' | 'logger'>,
 ): ScrapeResult {
   const attrs = findPricedAttributes(body);
   if (!attrs) {
+    if (isMamiProductMissing(body, ctx.externalId)) {
+      throw new ScrapeError(
+        'product_not_found',
+        `Super Mami page for sku=${ctx.externalId} has no product (ProductDetailN is empty)`,
+      );
+    }
     throw new ScrapeError(
       'selector_failed',
       `Super Mami response had no priced record for sku=${ctx.externalId}`,
@@ -572,9 +640,10 @@ export function parseMamiResponse(
     );
   }
 
-  // `product.disponible` is the textual availability flag ("Disponible").
+  // `product.disponible` is the textual availability flag: "Disponible" or
+  // "Agotado". Only the exact word sells, so a "No disponible" is out of stock.
   const disponible = attrStr(attrs, 'product.disponible');
-  const inStock = disponible ? /disponible/i.test(disponible) : true;
+  const inStock = disponible ? /^\s*disponible\s*$/i.test(disponible) : true;
 
   const name = attrStr(attrs, 'product.displayName') ?? attrStr(attrs, 'sku.displayName');
   const brand = attrStr(attrs, 'product.brand');

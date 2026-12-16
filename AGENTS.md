@@ -104,7 +104,8 @@ scraper/
     │   ├── db.ts                      ← Supabase client
     │   ├── queue.ts                   ← BullMQ + Redis
     │   ├── sentry.ts                  ← error tracking
-    │   ├── errors.ts                  ← ScrapeError + ErrorType
+    │   ├── errors.ts                  ← ScrapeError + ErrorType + CONTENT_ERROR_TYPES (content errors vs load failures)
+    │   ├── runFamily.ts               ← a day's run and its recoveries at any depth; UTC day of a run
     │   └── priceRules.ts              ← price rules over a daily series (jumps, drops without offer, inferred regular…), pure; used by price history and monitoring
     ├── alerts/                        ← see docs/INCIDENTES.md
     │   ├── notify.ts                  ← Telegram bot sender
@@ -148,7 +149,9 @@ scraper/
     ├── orchestrator/
     │   ├── index.ts                   ← cron + finalizer interval
     │   ├── enqueue.ts                 ← create scrape_run, enqueue jobs
-    │   └── finalize.ts                ← detect completion, generate alerts
+    │   ├── finalize.ts                ← detect completion, generate alerts
+    │   ├── publish.ts                 ← review + publish a day (the run and every recovery under it); gap markers
+    │   └── lifecycle.ts               ← a mapping's lifecycle back to 'active' when a run finds a price (at finalize)
     ├── worker/
     │   ├── index.ts                   ← bootstraps a Worker per supermarket + one discovery worker
     │   ├── discoveryWorker.ts         ← consumes the `discovery` queue → src/discovery core

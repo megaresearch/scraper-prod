@@ -23,8 +23,10 @@ import {
   computeRunReview,
   publishRun,
   insertMarkerRows,
+  loadLatestFailures,
   FLAGGABLE_STATUSES,
 } from '../../orchestrator/publish.js';
+import { loadRunFamily, markerTimestamp } from '../../shared/runFamily.js';
 import { computeRunPriceOutliers } from '../../shared/priceOutliers.js';
 import { computeRunPromoHealth } from '../../shared/promoHealthQuery.js';
 
@@ -475,7 +477,7 @@ runsRouter.post('/:id/retry-failed', async (req: Request, res: Response) => {
 // GET /v1/runs/:id/review
 //
 // Coverage summary + the unresolved gap list the operator must act on before
-// publishing a day to the client.
+// publishing a day to the client. Given a recovery, it reviews its day.
 // =============================================================================
 
 runsRouter.get('/:id/review', async (req: Request, res: Response) => {
@@ -548,9 +550,12 @@ runsRouter.get('/:id/promo-health', async (req: Request, res: Response) => {
 // =============================================================================
 // POST /v1/runs/:id/publish
 //
-// Reconcile gaps → insert no-price markers → flip the run (and its recovery
-// runs) to 'published', making the day visible in client_base. With unresolved
-// gaps and no `force`, returns 409 so the UI can confirm "publish anyway?".
+// Reconcile gaps → insert no-price markers → flip the day's run and every
+// recovery under it (at any depth) to 'published', making the day visible in
+// client_base. `:id` may be the day's run or any of its recoveries. With
+// unresolved gaps and no `force`, returns 409 so the UI can confirm "publish
+// anyway?". On a day already published it publishes the recoveries that
+// finished later.
 // =============================================================================
 
 const PublishBody = z.object({
@@ -579,7 +584,12 @@ runsRouter.post('/:id/publish', async (req: Request, res: Response) => {
 //
 // Operator marks specific products in this run with a no-price, real-world
 // status (out_of_stock / not_found / delisted). Optionally sets the product's
-// lifecycle so future runs auto-emit the same marker.
+// lifecycle so future gaps with a content error get the same marker.
+//
+// Each marker keeps, in raw_data, the error of the product's last failed
+// attempt of the day (in the run or a recovery under it), looked up here in
+// job_executions: what the operator was looking at when flagging. Markers are
+// stamped on the run's day (markerTimestamp), not on the day of the flag.
 // =============================================================================
 
 const FlagBody = z.object({
@@ -594,20 +604,27 @@ runsRouter.post('/:id/snapshots/flag', async (req: Request, res: Response) => {
   const body = parseBody(req, FlagBody);
 
   // Confirm the run exists so we don't write orphan markers.
-  const run = await db.from('scrape_runs').select('id').eq('id', runId).maybeSingle();
-  if (run.error) throw run.error;
-  if (!run.data) throw ApiError.notFound('Run');
+  const family = await loadRunFamily(runId);
+  if (!family) throw ApiError.notFound('Run');
 
   const ids = Array.from(new Set(body.supermarket_product_ids));
+  const failures = await loadLatestFailures(family, ids);
+  const scrapedAt = markerTimestamp(family.day);
 
   const inserted = await insertMarkerRows(
-    ids.map((id) => ({
-      supermarketProductId: id,
-      scrapeRunId: runId,
-      status: body.status,
-      note: body.note ?? null,
-      source: 'operator_flag',
-    })),
+    ids.map((id) => {
+      const failure = failures.get(id);
+      return {
+        supermarketProductId: id,
+        scrapeRunId: runId,
+        status: body.status,
+        errorType: failure?.error_type ?? null,
+        errorMessage: failure?.error_message ?? null,
+        note: body.note ?? null,
+        source: 'operator_flag',
+        scrapedAt,
+      };
+    }),
   );
 
   // Optionally pin the product lifecycle (delisted / out_of_stock only —

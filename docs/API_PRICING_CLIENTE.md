@@ -268,22 +268,28 @@ La respuesta es un objeto con la siguiente estructura:
 
 ### 5.1 Estados del registro (`Estado`)
 
-Para que la serie histórica **no tenga huecos**, todo producto relevado genera un
-registro por día, incluso cuando no se obtuvo un precio. El campo `Estado` indica
-qué ocurrió en cada caso:
+Cada producto relevado genera un registro por día, incluso cuando no se obtuvo un
+precio. El campo `Estado` indica qué ocurrió en cada caso:
 
 | `Estado` | Significado | Precio |
 |----------|-------------|--------|
 | `Disponible` | Precio relevado correctamente. | Presente |
 | `Sin stock` | Producto sin stock confirmado ese día. | Vacío (o último precio conocido) |
+| `En stock sin precio` | Relevamiento presencial: el producto estaba en la góndola, con stock, pero su precio no se pudo tomar. | Vacío |
 | `No encontrado` | La página del producto no existe / fue dada de baja en el sitio. | Vacío |
 | `Discontinuado` | Producto discontinuado o removido del catálogo de la cadena. | Vacío |
 
 Todos los estados describen una **situación real del producto** (con precio, sin
-stock, o dado de baja). Solo se publican registros ya verificados.
+stock, sin precio a la vista, o dado de baja). Solo se publican registros ya verificados.
+
+Los inconvenientes del relevamiento (por ejemplo, un sitio que ese día no respondió) no
+describen al producto y **no se publican como registros**. Por eso, un día en que un
+producto no se pudo relevar en una cadena no tiene registro de ese producto en esa cadena:
+la ausencia del registro indica que ese día no hay dato, no que el producto falte.
 
 > **Recomendación:** filtrar por `Estado == "Disponible"` cuando solo se necesiten
-> precios efectivos; conservar los demás estados para auditar la continuidad de la serie.
+> precios efectivos; conservar los demás estados para conocer el motivo de los días sin
+> precio.
 
 ### 5.2 Cuando la fuente muestra solo el precio de oferta
 
@@ -434,10 +440,12 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
 - El servicio entrega únicamente la información de **días ya verificados y
   publicados** por nuestro equipo. Por eso "los datos más recientes" corresponden al
   último día publicado, que puede tener una breve demora respecto del relevamiento.
-- Cada producto verificado tiene un registro por día, cadena y zona. Cuando no hubo precio
-  pero sí una situación real (sin stock, baja del catálogo), el registro se entrega
-  igualmente con el `Estado` correspondiente (ver sección 5.1). Los inconvenientes
-  operativos del relevamiento no se publican como registros.
+- Cada producto relevado tiene un registro por día, cadena y zona. Cuando no hubo precio
+  pero sí una situación real (sin stock, en stock sin precio, baja del catálogo), el
+  registro se entrega igualmente con el `Estado` correspondiente (ver sección 5.1). Los
+  inconvenientes operativos del relevamiento no se publican como registros: el día en que
+  un producto no se pudo relevar en una cadena, no hay registro de ese producto en esa
+  cadena.
 - Se entregan los productos del listado acordado con el cliente. Un producto que una cadena
   publica con otro código de barras, o que no está en el listado, no se entrega.
 - Si el mismo día hay precio relevado en el local y precio de la web o del folleto de esa

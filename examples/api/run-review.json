@@ -9,6 +9,7 @@
       "total_jobs": 200,
       "published_at": null
     },
+    "day": "2026-05-06",
     "coverage": {
       "expected": 200,
       "succeeded": 196,
@@ -31,6 +32,7 @@
         "external_url": "https://www.carrefour.com.ar/gaseosa-cola-225l/p",
         "error_type": "selector_failed",
         "error_message": "price node not found on product page",
+        "error_kind": "load",
         "lifecycle_status": "active",
         "resolved_status": "scrape_failed"
       },
@@ -42,6 +44,7 @@
         "external_url": "https://www.disco.com.ar/yerba-mate-1kg/p",
         "error_type": "product_not_found",
         "error_message": "404 from catalog",
+        "error_kind": "content",
         "lifecycle_status": "active",
         "resolved_status": "not_found"
       },
@@ -53,8 +56,9 @@
         "external_url": "https://www.jumbo.com.ar/aceite-girasol-15l/p",
         "error_type": "network_timeout",
         "error_message": "ETIMEDOUT after 3 attempts",
+        "error_kind": "load",
         "lifecycle_status": "out_of_stock",
-        "resolved_status": "out_of_stock"
+        "resolved_status": "scrape_failed"
       }
     ],
     "recovery_run_ids": ["dd44dd44-4444-4444-8444-444444444444"],

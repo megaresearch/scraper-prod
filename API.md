@@ -1377,6 +1377,12 @@ If nothing matches, `retry_run_id` is `null` and `total_enqueued` is `0`.
 Coverage summary + the unresolved **gap list** for the daily-review screen. A gap
 is a product that failed and was not fixed by a re-run or a manual price.
 
+The review is of a **day**: the day's run plus every recovery under it, at any
+depth (a recovery of a recovery counts). `:id` may be the day's run or any of its
+recoveries; `run` is always the day's run. A gap is resolved only by a row of that
+same UTC day (a recovery that finished the next day does not resolve it) or by a
+marker of the run.
+
 #### Response — 200
 
 ```json
@@ -1384,6 +1390,7 @@ is a product that failed and was not fixed by a re-run or a manual price.
   "data": {
     "run": { "id": "...", "status": "completed", "review_status": "pending_review",
              "started_at": "...", "finished_at": "...", "total_jobs": 200, "published_at": null },
+    "day": "2026-05-06",
     "coverage": { "expected": 200, "succeeded": 196, "resolved_by_fix": 1, "gaps": 3, "coveragePct": 98.5 },
     "bySupermarket": [
       { "supermarket_id": "carrefour", "total": 50, "succeeded": 48, "failed": 2, "gaps": 1 }
@@ -1391,7 +1398,8 @@ is a product that failed and was not fixed by a re-run or a manual price.
     "gaps": [
       { "supermarket_product_id": "...", "supermarket_id": "carrefour", "ean": "...",
         "name": "...", "external_url": "...", "error_type": "selector_failed",
-        "error_message": "...", "lifecycle_status": "active", "resolved_status": "scrape_failed" }
+        "error_message": "...", "error_kind": "load",
+        "lifecycle_status": "active", "resolved_status": "scrape_failed" }
     ],
     "recovery_run_ids": ["..."],
     "revistas": {
@@ -1408,7 +1416,18 @@ is a product that failed and was not fixed by a re-run or a manual price.
 }
 ```
 
-`resolved_status` is the marker status the gap would get if published as-is.
+- `day` — the UTC day the run publishes (`YYYY-MM-DD`).
+- `error_type` / `error_message` — the product's **last failed attempt of the
+  day**, in the run or any recovery.
+- `error_kind` — `"content"` when the page said something about the product
+  (`product_not_found`, `region_unavailable`, `price_missing`); `"load"` for every
+  other failure (network, block, login, server error, page that changed, no type).
+  The list lives in `CONTENT_ERROR_TYPES` (`src/shared/errors.ts`).
+- `resolved_status` — the marker status the gap would get if published as-is. A
+  load failure is always `scrape_failed` (hidden from the client), whatever the
+  mapping's lifecycle. Only a content error takes the lifecycle (`out_of_stock` /
+  `delisted`), and `product_not_found` without a lifecycle becomes `not_found`.
+- `recovery_run_ids` — every recovery under the run, at any depth, oldest first.
 
 **`revistas`** is an informational side-panel for magazine-sourced chains. They
 have no scrape jobs and write run-less snapshots, so they're **not** part of
@@ -1492,9 +1511,12 @@ snapshot carried promotions. `date` is `null` (and
 
 ### `POST /v1/runs/:id/publish`
 
-Reconcile remaining gaps (insert one no-price marker row each) and flip the run —
-plus any recovery runs spawned from it — to `published`, making the day visible in
-the client `client_base` feed. Idempotent: re-publishing only fills new gaps.
+Reconcile remaining gaps (insert one no-price marker row each) and flip the day's
+run — plus every recovery under it, at any depth — to `published`, making the day
+visible in the client `client_base` feed. `:id` may be the day's run or any of its
+recoveries: the whole day is published. Idempotent: re-publishing only fills new
+gaps and publishes the recoveries that finished after the first publish. Markers
+are dated on the run's day, not on the day of the publish.
 
 #### Body
 
@@ -1511,11 +1533,14 @@ hidden from the client).
 
 ```json
 {
-  "data": { "published": true, "markers_inserted": 3,
+  "data": { "published": true, "root_run_id": "...", "markers_inserted": 3,
             "published_run_ids": ["...", "..."], "published_at": "..." },
   "meta": { "ts": "..." }
 }
 ```
+
+`root_run_id` is the day's run (equal to `:id` unless `:id` was a recovery).
+`published_run_ids` lists the day's run and every recovery under it.
 
 ---
 
@@ -1536,7 +1561,14 @@ Mark specific products in this run with a no-price, real-world status.
 
 `status` ∈ `{ "out_of_stock", "not_found", "delisted" }`. When `set_lifecycle` is
 true and `status` is `out_of_stock`/`delisted`, the product's mapping lifecycle is
-pinned so future runs auto-emit the same marker.
+pinned so future gaps **with a content error** get the same marker (a load failure
+stays `scrape_failed`). The lifecycle goes back to `active` by itself when a later
+run scrapes a price for the product.
+
+Each marker is dated on the run's day (not on the day of the flag) and keeps, in
+`raw_data`, the `error_type` and a short `error_message` (≤ 200 chars) of the
+product's last failed attempt of the day, in the run or any recovery under it,
+looked up server-side. The body does not change.
 
 #### Response — 200
 
@@ -1698,6 +1730,12 @@ Set a product's durable lifecycle at a chain, independent of any run.
 ```
 
 `lifecycle_status` ∈ `{ "active", "out_of_stock", "delisted" }`.
+
+The lifecycle only colors a gap whose error is a content error (see
+`GET /v1/runs/:id/review`). When a run scrapes a price for a product in
+`out_of_stock` or `delisted` after `lifecycle_changed_at`, finalizing the run puts
+the lifecycle back to `active`, with a note `Automático: la corrida <id> trajo
+precio`.
 
 #### Response — 200
 

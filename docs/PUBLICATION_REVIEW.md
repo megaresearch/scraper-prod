@@ -73,7 +73,11 @@ This is what eliminates the gaps. `status` is one of:
 | `out_of_stock` | Confirmed out of stock | NULL (see note) | yes |
 | `not_found` | Product page 404 / gone from the site | NULL | yes |
 | `delisted` | Officially removed from this chain's catalog | NULL | yes |
+| `no_price` | In-store: on the shelf with stock, but the price couldn't be read (mig 024) | NULL | yes (`En stock sin precio`) |
 | `scrape_failed` | Couldn't get the price this day (transient/operational) | NULL | **no — internal only** |
+
+Migration 047 adds a `CHECK` with exactly these six values, so a typo in a
+writer fails on insert instead of reaching the client view as a raw status.
 
 `scrape_failed` is an operational state about *our* pipeline, not a real-world
 fact about the product, so the client never sees it. It still lives in the DB so
@@ -165,9 +169,20 @@ For products that are *officially* gone (not a one-day failure):
 active | out_of_stock | delisted
 ```
 
-Plus `lifecycle_note` and `lifecycle_changed_at`. Once flagged `delisted`/
-`out_of_stock`, future runs auto-emit the matching marker row instead of
-failing + alerting every single day.
+Plus `lifecycle_note` and `lifecycle_changed_at`. Products with a lifecycle
+are still scraped every day (the enqueue only skips paused, in-store and phantom
+mappings). The lifecycle only decides the marker of a **gap whose error is a
+content error** — `product_not_found`, `region_unavailable`, `price_missing`
+(`CONTENT_ERROR_TYPES` in `src/shared/errors.ts`): the page said something about
+the product. A load failure (network, block, login, site error, `selector_failed`,
+`parse_failed`, no type) stays `scrape_failed` whatever the lifecycle, because a
+page that didn't load says nothing about the product.
+
+The lifecycle goes back to `active` by itself: when a run scrapes a price
+(`status='ok'`, not a manual, marker or phantom row) for a product in
+`out_of_stock`/`delisted` after `lifecycle_changed_at`, finalize resets it with
+the note `Automático: la corrida <id> trajo precio`
+(`src/orchestrator/lifecycle.ts`).
 
 ### 2.4 `client_base` rewrite
 
@@ -195,7 +210,8 @@ Same 31-column shape, three changes:
 
 ```
 06:00   Daily scrape runs.
-        → finalize sets status=completed, review_status=pending_review
+        → finalize sets status=completed (review_status is pending_review
+          from birth; finalize doesn't touch it)
         → client_base does NOT include it yet (client sees no change)
 
 You     Open "Publicación / Daily Review" → the pending run.
@@ -208,7 +224,8 @@ You     Open "Publicación / Daily Review" → the pending run.
                             (delisted also sets the mapping lifecycle)
 
 You     Click "Publicar día".
-        → reconcile: any still-unresolved gap gets a scrape_failed marker row
+        → reconcile: any still-unresolved gap gets a marker row (scrape_failed
+          unless its error is a content error, see §2.3)
         → review_status = published, published_at/by stamped
         → client_base now serves this day, complete, no holes
 ```
@@ -222,10 +239,13 @@ model**, the **gap-fill on publish**, and the **review UI**.
 
 ### 4.1 Finalize → `pending_review`
 
-[`src/orchestrator/finalize.ts`](../src/orchestrator/finalize.ts) currently flips
-a finished run to `status = 'completed'`. Add: set
-`review_status = 'pending_review'` at the same time (only if not already set, so
-manual republishes aren't clobbered). Health/alert generation stay as-is.
+[`src/orchestrator/finalize.ts`](../src/orchestrator/finalize.ts) flips a
+finished run to `status = 'completed'`. It does **not** write `review_status`: a
+run is born `pending_review` (the column default). It used to reset it on
+completion, which un-published a recovery the operator had published while it
+was still running (its day was already out, so nothing published it again).
+Finalize also returns lifecycles to `active` (§2.3). Health/alert generation stay
+as-is.
 
 ### 4.2 Publish + gap reconciliation (new module)
 
@@ -237,12 +257,16 @@ async function publishRun(runId: string, publishedBy: string) {
   // 1. Find active mappings expected in this run that have NO snapshot in it.
   const gaps = await findUnresolvedGaps(runId);
 
-  // 2. For each gap, insert ONE marker row into price_snapshots:
+  // 2. For each gap, insert ONE marker row into price_snapshots, from the
+  //    error of the product's last failed attempt of the day:
+  //    - load failure (not in CONTENT_ERROR_TYPES)   → 'scrape_failed'
   //    - mapping.lifecycle_status === 'delisted'     → status='delisted'
   //    - mapping.lifecycle_status === 'out_of_stock' → status='out_of_stock'
-  //    - last job_execution.error_type === 'product_not_found' → 'not_found'
+  //    - error_type === 'product_not_found'          → 'not_found'
   //    - otherwise                                   → 'scrape_failed'
-  //    price = NULL, in_stock = false, scrape_run_id = runId, tier_used='marker'
+  //    price = NULL, in_stock = false, scrape_run_id = the day's run,
+  //    tier_used = 'marker', scraped_at on the run's UTC day,
+  //    raw_data = { source, error_type, error_message (short), note }
   await insertMarkerRows(runId, gaps);
 
   // 3. Flip the run. Idempotent: re-publishing only fills NEW gaps.
@@ -252,11 +276,17 @@ async function publishRun(runId: string, publishedBy: string) {
 
 "Expected mappings" = active `supermarket_products` for the supermarkets that
 participated in the run. Reconciliation is **idempotent**: a mapping that
-already has any row in the run is skipped.
+already has a row of the run's UTC day in the run or its recoveries, or a marker
+of the run, is skipped.
 
-> A run scoped to a subset (e.g. a `retry-failed` recovery run) should publish
-> against the same scope it was enqueued with — store the scope in
-> `scrape_runs.metadata` at enqueue time and read it back here.
+**Recoveries.** A `retry-failed` run stores `metadata.source_run_id` = the run it
+retried, which may itself be a recovery. Review and publish walk up to the day's
+run (the root) and take every recovery under it at any depth
+(`src/shared/runFamily.ts`), so `:id` may be any run of the day. A recovery's row
+resolves a gap only if it is of the same UTC day: a recovery that finished the
+next day is that day's price, not this one's. Publishing flips every run of the
+family that isn't `published` yet, so re-publishing a published day publishes
+the recoveries that finished after it.
 
 ### 4.3 Lifecycle-aware enqueue (optional, phase 2)
 
@@ -272,6 +302,9 @@ that publish-time reconciliation reclassifies from the mapping lifecycle.
 All under `/v1`, behind the existing `X-API-Key` auth. Operator-facing routes
 (review, publish, flag, lifecycle) are distinct from the client-facing
 `/v1/data/*`.
+
+> This section is the original spec. The current shapes (`day`, `error_kind`,
+> `root_run_id`, the error kept on flag markers) are in [API.md](../API.md).
 
 ### 5.1 New endpoints
 

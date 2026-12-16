@@ -149,8 +149,9 @@ CREATE INDEX ON price_snapshots (scraped_at);  -- 045: day-bounded reads (price 
 -- max(named-promo discount, markdown gap). Do NOT change `price` to mean the
 -- regular price — the regular/offer split is a view concern only.
 -- Migration 040 (decisions 1 and 3 of the December 2026 client report): when
--- the source showed only the offer (a flyer's single price, Maxi Carrefour's
--- "Folleto Maxi" without the struck price) the writers put the chain's last
+-- the source showed only the offer (a flyer's single price, or a web offer
+-- badge without the struck price in any chain, such as Maxi Carrefour's
+-- "Folleto Maxi" or Átomo's "En oferta") the writers put the chain's last
 -- regular of the past 30 days in list_price and flag
 -- raw_data.regular_from_history = {regular, snapshot_id, scraped_at, reason};
 -- with none, raw_data.regular_missing = true and the view leaves

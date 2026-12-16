@@ -172,8 +172,13 @@ This prints `Found on site: N` and the list of matching EANs. Nothing is saved.
   `COALESCE(list_price, price)`, `Precio_c_Oferta_1` = the sale price, and
   `Descuento_Unitario` = the markdown gap (see `migrations/003`). So an empty
   `promotions: []` on a discounted product is expected and fine. If the chain
-  can show an offer *without* the struck price, add it to
-  `WEB_REGULAR_POLICIES` (`src/shared/regularPolicy.ts`, migration 040).
+  can show an offer *without* the struck price, there is no list to add it
+  to: put the badge in `promotions[]` as a product promotion with no price,
+  percentage or quantity, and the regular rule takes it in any chain
+  (`isOfferBadge`, `src/shared/regularPolicy.ts`). If the struck price can fail
+  to load, set `raw_data.price_block = 'unread'` on those pages (as Super Mami
+  does). Details in `docs/CADENAS.md`, "El regular cuando la web muestra solo
+  la oferta".
 
 ---
 

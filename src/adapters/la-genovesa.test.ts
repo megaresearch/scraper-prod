@@ -6,7 +6,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetch as undiciFetch } from 'undici';
-import { genovesaUnparsedOffer, laGenovesaAdapter } from './la-genovesa.js';
+import { externalIdToKey, genovesaUnparsedOffer, laGenovesaAdapter } from './la-genovesa.js';
+import { ScrapeError } from '../shared/errors.js';
 import type { Logger } from '../shared/logger.js';
 import type { ScrapeContext } from './types.js';
 
@@ -124,5 +125,34 @@ describe('laGenovesaAdapter.scrape promo type check', () => {
     expect(r.price).toBe(3300);
     expect(r.unparsedOffer).toBeUndefined();
     expect(ctx.logger.warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('La Genovesa configuration errors', () => {
+  it('a malformed external_id is a configuration error, not a missing product, and is not retried', () => {
+    let err: unknown;
+    try {
+      externalIdToKey('66000001');
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ScrapeError);
+    expect((err as ScrapeError).type).toBe('unknown');
+    expect((err as ScrapeError).retryable).toBe(false);
+    expect((err as ScrapeError).message).toMatch(/configuration error/);
+  });
+
+  it('a well-formed external_id unpacks into its parts', () => {
+    expect(externalIdToKey('66000001_4_3_0')).toMatchObject({ articuloId: '66000001', tipo: '4' });
+  });
+
+  it('an empty external_id is a configuration error and makes no request', async () => {
+    const ctx = { ...makeCtx(), externalId: ' ' };
+    const err = await laGenovesaAdapter.scrape(ctx).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ScrapeError);
+    expect((err as ScrapeError).type).toBe('unknown');
+    expect((err as ScrapeError).retryable).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

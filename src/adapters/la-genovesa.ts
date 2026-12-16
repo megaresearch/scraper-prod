@@ -378,11 +378,18 @@ function keyToExternalId(k: ProductKey): string {
   return `${k.articuloId}_${k.tipo}_${k.presId}_${k.promId}`;
 }
 
-/** Unpack an external_id back into its parts. */
-function externalIdToKey(externalId: string): ProductKey {
+/**
+ * Unpack an external_id back into its parts. A malformed one is our mapping's
+ * fault, not the product's: `unknown`, not retried.
+ */
+export function externalIdToKey(externalId: string): ProductKey {
   const [articuloId, tipo, presId, promId] = externalId.split('_');
   if (!articuloId || !tipo) {
-    throw new ScrapeError('product_not_found', `La Genovesa external_id malformed: "${externalId}"`);
+    throw new ScrapeError(
+      'unknown',
+      `La Genovesa external_id malformed: "${externalId}" (configuration error)`,
+      { retryable: false },
+    );
   }
   return { articuloId, tipo, presId: presId ?? '', promId: promId ?? '0' };
 }
@@ -465,7 +472,9 @@ async function fetchDetalleHtml(k: ProductKey, signal: AbortSignal | undefined):
 async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
   const id = ctx.externalId?.trim();
   if (!id) {
-    throw new ScrapeError('product_not_found', 'La Genovesa scrape called without an external_id');
+    throw new ScrapeError('unknown', 'La Genovesa mapping has no external_id (configuration error)', {
+      retryable: false,
+    });
   }
   const html = await fetchDetalleHtml(externalIdToKey(id), ctx.signal);
   const result = parseLaGenovesaHtml(html, ctx);

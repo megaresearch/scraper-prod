@@ -32,6 +32,17 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const USER_AGENT =
   'Mozilla/5.0 (compatible; PriceScraperBot/1.0; +https://example.com/bot)';
 
+/**
+ * Availability flag of the web store (sucursal 200, the one whose price list
+ * we read). The record carries one `product.sDisp_<sucursal>` per sucursal;
+ * the site's own product page sets `stockDisp = "1004" === product.sDisp_200`
+ * and, when false, shows "Producto no disponible por el momento" instead of
+ * the price and cart. Other values seen: "1001" (not available). The json-ld
+ * `availability` is InStock even for those, so it is only the fallback.
+ */
+const COTO_STOCK_ATTR = 'product.sDisp_200';
+const COTO_IN_STOCK = '1004';
+
 /** Public base URL for building canonical product URLs during EAN discovery. */
 const COTO_BASE_URL = 'https://www.cotodigital.com.ar';
 
@@ -541,8 +552,9 @@ export const cotoAdapter: SupermarketAdapter = {
     }
 
     // Geo-retry assessment (2026-06): Coto Digital's `?format=json` endpoint
-    // serves a SINGLE national price list (priceList200) and exposes no
-    // per-sucursal stock here — availability is only resolved at cart/checkout.
+    // serves a SINGLE national price list (priceList200). It does carry a
+    // per-sucursal availability flag (`product.sDisp_<n>`), but we only read
+    // the web store's (see COTO_STOCK_ATTR), not a different price.
     // So there is no zone mechanism to exploit by default and geo-retry would
     // just repeat identical requests. We therefore only enable the location
     // sweep when an operator has configured a query-param mechanism in
@@ -645,6 +657,10 @@ export function parseCotoResponse(
       ctx.logger.warn({ err }, 'failed to parse Coto json-ld, falling back to defaults');
     }
   }
+  // The json-ld says InStock for everything. The flag the site itself reads
+  // wins when present (see COTO_STOCK_ATTR).
+  const stockFlag = getStr(attrs, COTO_STOCK_ATTR)?.trim();
+  if (stockFlag) inStock = stockFlag === COTO_IN_STOCK;
 
   // -- Promotions ------------------------------------------------------------
   const promotions = extractPromotions(attrs, price);

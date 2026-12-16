@@ -300,27 +300,21 @@ function readDropsFile(path: string): { products: Set<string>; drops: Set<string
  * --drops-file once the lines that are offers are uncommented.
  */
 function writeDropLists(logPath: string, drops: Change[]): string[] {
-  type Drop = { ean: string; first: Row; last: Row; days: number; regular: number; regularFrom: string };
+  type Drop = { ean: string; first: Row; regular: number; regularFrom: string };
   const byChain = new Map<string, Map<string, Drop>>();
   for (const c of drops) {
     if (c.decision.kind !== 'from_history' || c.ean == null) continue;
     const list = byChain.get(c.chain) ?? new Map<string, Drop>();
     byChain.set(c.chain, list);
-    const key = `${c.ean}|${c.decision.mark.snapshot_id}`;
-    const d = list.get(key);
-    if (d) {
-      d.days++;
-      d.last = c.row;
-    } else {
-      list.set(key, {
-        ean: c.ean,
-        first: c.row,
-        last: c.row,
-        days: 1,
-        regular: c.decision.mark.regular,
-        regularFrom: arDay(c.decision.mark.scraped_at),
-      });
-    }
+    // A drop left as it is proves its own price, so it is one row: one line per EAN and day.
+    const key = `${c.ean}|${arDay(c.row.scraped_at)}`;
+    if (list.has(key)) continue;
+    list.set(key, {
+      ean: c.ean,
+      first: c.row,
+      regular: c.decision.mark.regular,
+      regularFrom: arDay(c.decision.mark.scraped_at),
+    });
   }
   const base = join(dirname(logPath), basename(logPath, '.jsonl'));
   const paths: string[] = [];
@@ -328,9 +322,7 @@ function writeDropLists(logPath: string, drops: Change[]): string[] {
     const lines = [...list.values()]
       .sort((a, b) => a.ean.localeCompare(b.ean) || a.first.scraped_at.localeCompare(b.first.scraped_at))
       .map(
-        (d) =>
-          `# ${d.ean},${arDay(d.first.scraped_at)}  # ${num(d.first.price)} contra ${d.regular} del ${d.regularFrom}, ` +
-          `${d.days} ${d.days === 1 ? 'fila' : 'filas'} hasta el ${arDay(d.last.scraped_at)}`,
+        (d) => `# ${d.ean},${arDay(d.first.scraped_at)}  # ${num(d.first.price)} contra ${d.regular} del ${d.regularFrom}`,
       );
     const path = `${base}-bajas-${chain}.txt`;
     writeFileSync(

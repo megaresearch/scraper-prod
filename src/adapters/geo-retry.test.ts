@@ -92,6 +92,63 @@ describe('runWithGeoFallback', () => {
     ).rejects.toMatchObject({ type: 'region_unavailable' });
   });
 
+  it('rethrows product_not_found, with the default error as cause, when no zone finds it', async () => {
+    const original = new ScrapeError('product_not_found', 'catalog returned empty result');
+    const attempt = vi.fn(async (zone: Zone | null) => {
+      if (zone === null) throw original;
+      throw new ScrapeError('product_not_found', 'not in this zone');
+    });
+
+    const err = await runWithGeoFallback({ logger: log, config: undefined, attempt }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ type: 'product_not_found' });
+    expect((err as Error).cause).toBe(original);
+    expect((err as Error).message).toContain('catalog returned empty result');
+    expect((err as Error).message).toContain('10 not found');
+  });
+
+  it('is product_not_found when the zones could not be checked at all', async () => {
+    const attempt = vi.fn(async (zone: Zone | null) => {
+      if (zone === null) throw new ScrapeError('product_not_found', 'empty');
+      throw new ScrapeError('rate_limited', 'regions lookup 429');
+    });
+
+    const err = await runWithGeoFallback({
+      logger: log,
+      config: { geoRetry: { maxZonesToTry: 3 } },
+      attempt,
+    }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ type: 'product_not_found' });
+    expect((err as Error).message).toContain('3 fallback zones: 3 unchecked (rate_limited x3)');
+  });
+
+  it('is region_unavailable when the default misses it but a zone lists it out of stock', async () => {
+    const attempt = vi.fn(async (zone: Zone | null) => {
+      if (zone === null) throw new ScrapeError('product_not_found', 'empty');
+      if (zone.id === 'cordoba') return oos(0);
+      throw new ScrapeError('product_not_found', 'not in this zone');
+    });
+
+    const err = await runWithGeoFallback({ logger: log, config: undefined, attempt }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ type: 'region_unavailable' });
+    expect((err as Error).message).toContain('1 listed with no in-stock price');
+  });
+
+  it('is region_unavailable when a zone lists it without a price', async () => {
+    const attempt = vi.fn(async (zone: Zone | null) => {
+      if (zone === null) throw new ScrapeError('product_not_found', 'empty');
+      if (zone.id === 'caba') throw new ScrapeError('price_missing', 'no price');
+      throw new ScrapeError('network_error', 'reset');
+    });
+
+    await expect(
+      runWithGeoFallback({ logger: log, config: undefined, attempt }),
+    ).rejects.toMatchObject({ type: 'region_unavailable' });
+  });
+
   it('rethrows non-zone errors (e.g. network) without sweeping', async () => {
     const attempt = vi.fn(async (_zone: Zone | null) => {
       throw new ScrapeError('network_timeout', 'timeout');

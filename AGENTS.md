@@ -129,7 +129,7 @@ scraper/
     ├── revistas/                      ← magazine (revista) pipeline — see docs/REVISTA_REVIEW.md
     │   ├── sources.ts                 ← cheap discovery (dedup hash) + lazy download per strategy
     │   ├── render.ts / image.ts       ← PDF→PNG (pdf-to-img) + image magic-byte sniffing
-    │   ├── extract.ts                 ← GPT-4 Vision page→products (structured outputs)
+    │   ├── extract.ts                 ← vision model page→products (structured outputs)
     │   ├── match.ts                   ← EAN → embeddings → brand filter → LLM judge
     │   ├── catalog.ts / storage.ts    ← load master catalog from DB / upload page images to Storage
     │   ├── store.ts                   ← revista_magazines + revista_review_items persistence

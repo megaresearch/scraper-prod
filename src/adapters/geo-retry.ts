@@ -1,29 +1,30 @@
 /**
- * Generic location-fallback runner shared by location-sensitive adapters.
+ * Generic location sweep shared by location-sensitive adapters.
  *
- * Implements the "prefer-default" price policy:
+ * The price always comes from the DEFAULT zone (no region): the client sees each
+ * row with the chain's own province and zone (`supermarkets.provincia/zona` in
+ * `client_base`), so a price read in another zone would carry the wrong zone.
+ * Other zones are only asked to tell two errors apart:
  *
- *   1. Try the DEFAULT zone (no region) first.
- *   2. If it yields an in-stock price -> return it. This is the common path and
- *      costs zero extra requests.
- *   3. Otherwise (the default threw product_not_found / price_missing, OR came
- *      back out-of-stock) iterate the zone list. The first zone that returns an
- *      in-stock price wins and is tagged via `result.zoneUsed`.
- *   4. If no zone yields stock:
- *        - return the default's result when the default listed the product
- *          (it was merely out of stock), so it reads as out of stock, OR
- *        - rethrow `product_not_found` (the default's error as the cause) when
- *          the default didn't find the product and no zone did either, OR
- *        - throw `region_unavailable` when the product exists somewhere (the
- *          default listed it without a price, or a zone listed it) but no
- *          zone has an in-stock offer.
+ *   1. Try the DEFAULT zone. A result (in stock or out of stock) is returned
+ *      as is, and so is any error other than `product_not_found`
+ *      (`price_missing` already says the product is listed here).
+ *   2. If the default threw `product_not_found`, ask the zone list whether the
+ *      chain sells the product anywhere. Stop at the first zone that lists it,
+ *      with or without stock or price.
+ *   3. Then:
+ *        - `region_unavailable` when a zone listed it: the chain has it, just
+ *          not in our zone (hidden from the client; an operator may flag it);
+ *        - `product_not_found` (the default's error as the cause) when no zone
+ *          that could be checked listed it.
  *
  *      A zone that could not be checked (its region lookup failed, the site
  *      rate-limited us, ...) proves nothing either way. The final error message
  *      counts each kind of zone outcome so a sweep that never ran is visible.
  *
- * So another zone's price is only ever adopted when the default zone had no
- * in-stock offer — which matches the operator's chosen policy.
+ * Until 2026-12 the runner adopted another zone's in-stock price. The sweep
+ * hardly ever ran (13 rows in the whole history, from Supertop and Josimar),
+ * and those prices went out under the default zone, so it now only classifies.
  *
  * The runner is mechanism-agnostic: each adapter supplies an `attempt(zone)`
  * that knows how to apply that site's notion of a zone (VTEX regionId, a
@@ -50,23 +51,6 @@ export interface GeoFallbackParams {
   attempt: (zone: Zone | null) => Promise<ScrapeResult>;
 }
 
-/** A result is "usable" only when it has a real, in-stock price. */
-function isUsable(r: ScrapeResult): boolean {
-  return r.inStock === true && Number.isFinite(r.price) && r.price > 0;
-}
-
-/**
- * Whether a default-zone error justifies sweeping other zones. Only "the
- * product/offer wasn't here" errors do; network/rate-limit/etc. are left to the
- * worker's normal retry policy and rethrown immediately.
- */
-function isZoneRetryable(err: unknown): boolean {
-  return (
-    err instanceof ScrapeError &&
-    (err.type === 'product_not_found' || err.type === 'price_missing')
-  );
-}
-
 /** What one fallback zone said about the product. */
 type ZoneOutcome = 'not_found' | 'listed' | 'unchecked';
 
@@ -84,7 +68,7 @@ function describeSweep(
   uncheckedTypes: Map<string, number>,
 ): string {
   const parts: string[] = [];
-  if (counts.listed > 0) parts.push(`${counts.listed} listed with no in-stock price`);
+  if (counts.listed > 0) parts.push(`${counts.listed} listed`);
   if (counts.not_found > 0) parts.push(`${counts.not_found} not found`);
   if (counts.unchecked > 0) {
     const why = [...uncheckedTypes].map(([type, n]) => `${type} x${n}`).join(', ');
@@ -94,7 +78,8 @@ function describeSweep(
 }
 
 /**
- * Run a scrape with location fallback. See the file header for the policy.
+ * Run a scrape in the default zone, sweeping other zones only to classify a
+ * `product_not_found`. See the file header for the policy.
  */
 export async function runWithGeoFallback(
   params: GeoFallbackParams,
@@ -102,88 +87,65 @@ export async function runWithGeoFallback(
   const { logger, config, attempt } = params;
   const geo = loadGeoRetryConfig(config);
 
-  // --- 1. Default zone -----------------------------------------------------
-  let defaultResult: ScrapeResult | undefined;
-  let defaultError: ScrapeError | undefined;
+  // --- 1. Default zone: its result, or any error but "not found", stands ----
+  let defaultError: ScrapeError;
   try {
-    defaultResult = await attempt(null);
-    if (!geo.enabled || isUsable(defaultResult)) return defaultResult;
+    return await attempt(null);
   } catch (err) {
-    // If geo-retry is off, or this isn't a "no offer here" error, the worker's
-    // own retry policy should handle it — rethrow unchanged.
-    if (!geo.enabled || !isZoneRetryable(err)) throw err;
-    defaultError = err as ScrapeError;
+    if (!geo.enabled || !(err instanceof ScrapeError) || err.type !== 'product_not_found') {
+      throw err;
+    }
+    defaultError = err;
   }
 
-  // --- 2. Sweep other zones ------------------------------------------------
+  // --- 2. Does the chain list the product in any other zone? ----------------
   const zones = geo.zones.slice(0, geo.maxZonesToTry);
   logger.info(
-    {
-      zones: zones.map((z) => z.id),
-      reason: defaultError ? 'default_threw' : 'default_out_of_stock',
-    },
-    'geo-fallback: default zone has no in-stock price, sweeping zones',
+    { zones: zones.map((z) => z.id) },
+    'geo-sweep: default zone does not list the product, asking other zones',
   );
 
   const counts: Record<ZoneOutcome, number> = { not_found: 0, listed: 0, unchecked: 0 };
   const uncheckedTypes = new Map<string, number>();
   for (const zone of zones) {
+    let outcome: ZoneOutcome;
     try {
-      const r = await attempt(zone);
-      if (isUsable(r)) {
-        r.zoneUsed = zone.id;
-        logger.info(
-          { zone: zone.id, price: r.price },
-          'geo-fallback: found in-stock price in fallback zone',
-        );
-        return r;
-      }
-      counts.listed++;
-      logger.debug({ zone: zone.id }, 'geo-fallback: zone returned no in-stock price');
+      await attempt(zone);
+      outcome = 'listed';
     } catch (err) {
-      const outcome = zoneOutcomeOf(err);
-      counts[outcome]++;
+      outcome = zoneOutcomeOf(err);
       if (outcome === 'unchecked') {
         const type = err instanceof ScrapeError ? err.type : 'error';
         uncheckedTypes.set(type, (uncheckedTypes.get(type) ?? 0) + 1);
       }
       logger.debug(
         { zone: zone.id, outcome, err: (err as Error).message },
-        'geo-fallback: zone attempt failed',
+        'geo-sweep: zone attempt failed',
       );
+    }
+    counts[outcome]++;
+    if (outcome === 'listed') {
+      logger.info({ zone: zone.id }, 'geo-sweep: another zone lists the product');
+      break;
     }
   }
 
-  // --- 3. Nothing in stock anywhere ---------------------------------------
-  if (defaultResult) {
-    // The default zone listed the product (just out of stock). Keep it so it
-    // reads as out of stock rather than going blank.
-    logger.info(
-      { zonesTried: zones.length },
-      'geo-fallback: no zone had stock, keeping default-zone result (out of stock)',
-    );
-    return defaultResult;
-  }
-
   const sweep = describeSweep(zones.length, counts, uncheckedTypes);
-  // Nothing listed the product: neither the default nor any zone that could be
-  // checked. It is missing, not unavailable.
-  if (defaultError!.type === 'product_not_found' && counts.listed === 0) {
+  // --- 3. Listed elsewhere: unavailable here. Listed nowhere: not found. ----
+  if (counts.listed > 0) {
     throw new ScrapeError(
-      'product_not_found',
-      `${defaultError!.message} (also checked ${sweep})`,
-      {
-        cause: defaultError,
-        ...(defaultError!.httpStatus !== undefined ? { httpStatus: defaultError!.httpStatus } : {}),
-      },
+      'region_unavailable',
+      `Product not listed in the default zone but listed in another (${sweep}) ` +
+        `(default error: ${defaultError.message})`,
+      { cause: defaultError },
     );
   }
-
-  // The product exists (the default or a zone listed it) but no zone sells it.
   throw new ScrapeError(
-    'region_unavailable',
-    `Product listed but not available in the default zone or any of ${sweep} ` +
-      `(default error: ${defaultError!.message})`,
-    { cause: defaultError },
+    'product_not_found',
+    `${defaultError.message} (also checked ${sweep})`,
+    {
+      cause: defaultError,
+      ...(defaultError.httpStatus !== undefined ? { httpStatus: defaultError.httpStatus } : {}),
+    },
   );
 }

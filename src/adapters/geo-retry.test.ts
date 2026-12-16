@@ -1,8 +1,9 @@
 /**
  * Unit tests for the location-fallback runner.
  *
- * These exercise the "prefer-default" policy without any network access by
- * passing a fake `attempt` that returns/throws per zone.
+ * These exercise the "price from the default zone, other zones only to classify"
+ * policy without any network access by passing a fake `attempt` that
+ * returns/throws per zone.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -42,54 +43,45 @@ describe('runWithGeoFallback', () => {
     expect(attempt).toHaveBeenCalledWith(null);
   });
 
-  it('sweeps zones when the default is out of stock and tags the winning zone', async () => {
+  it('keeps the default out-of-stock result and never takes another zone\'s price', async () => {
     const attempt = vi.fn(async (zone: Zone | null) => {
-      if (zone === null) return oos(100); // default: priced but out of stock
-      if (zone.id === 'caba') return oos(100); // first zone also OOS
-      if (zone.id === 'gba-oeste') return ok(120); // this one has stock
-      return oos(100);
+      if (zone === null) return oos(100); // default: listed but out of stock
+      return ok(120); // another zone has stock: its price must not be used
     });
 
     const res = await runWithGeoFallback({ logger: log, config: undefined, attempt });
 
-    expect(res.inStock).toBe(true);
-    expect(res.price).toBe(120);
-    expect(res.zoneUsed).toBe('gba-oeste');
+    expect(res.inStock).toBe(false);
+    expect(res.price).toBe(100);
+    expect(res.zoneUsed).toBeUndefined();
+    expect(attempt).toHaveBeenCalledTimes(1);
   });
 
-  it('sweeps zones when the default throws product_not_found', async () => {
+  it('is region_unavailable, not another zone\'s price, when only a zone sells it', async () => {
     const attempt = vi.fn(async (zone: Zone | null) => {
       if (zone === null) throw new ScrapeError('product_not_found', 'not here');
-      if (zone.id === 'caba') return ok(80);
-      return oos(80);
+      if (zone.id === 'gba-oeste') return ok(80);
+      throw new ScrapeError('product_not_found', 'not in this zone');
     });
 
-    const res = await runWithGeoFallback({ logger: log, config: undefined, attempt });
-    expect(res.price).toBe(80);
-    expect(res.zoneUsed).toBe('caba');
+    const err = await runWithGeoFallback({ logger: log, config: undefined, attempt }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ type: 'region_unavailable' });
+    // stops at the first zone that lists it: default + caba + gba-oeste
+    expect(attempt).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps the default (out of stock) result when no zone has stock', async () => {
-    const attempt = vi.fn(async (zone: Zone | null) => {
-      if (zone === null) return oos(99);
-      return oos(99); // every zone out of stock too
-    });
-
-    const res = await runWithGeoFallback({ logger: log, config: undefined, attempt });
-    expect(res.inStock).toBe(false);
-    expect(res.price).toBe(99);
-    expect(res.zoneUsed).toBeUndefined();
-  });
-
-  it('throws region_unavailable when the default threw and no zone has stock', async () => {
+  it('rethrows price_missing from the default without sweeping', async () => {
     const attempt = vi.fn(async (zone: Zone | null) => {
       if (zone === null) throw new ScrapeError('price_missing', 'no price');
-      throw new ScrapeError('product_not_found', 'not in this zone');
+      return ok(90);
     });
 
     await expect(
       runWithGeoFallback({ logger: log, config: undefined, attempt }),
-    ).rejects.toMatchObject({ type: 'region_unavailable' });
+    ).rejects.toMatchObject({ type: 'price_missing' });
+    expect(attempt).toHaveBeenCalledTimes(1);
   });
 
   it('rethrows product_not_found, with the default error as cause, when no zone finds it', async () => {
@@ -134,7 +126,7 @@ describe('runWithGeoFallback', () => {
       (e: unknown) => e,
     );
     expect(err).toMatchObject({ type: 'region_unavailable' });
-    expect((err as Error).message).toContain('1 listed with no in-stock price');
+    expect((err as Error).message).toContain('1 listed');
   });
 
   it('is region_unavailable when a zone lists it without a price', async () => {
@@ -161,24 +153,28 @@ describe('runWithGeoFallback', () => {
   });
 
   it('does not sweep when geoRetry is disabled in config', async () => {
-    const attempt = vi.fn(async (_zone: Zone | null) => oos(100));
-    const res = await runWithGeoFallback({
-      logger: log,
-      config: { geoRetry: { enabled: false } },
-      attempt,
+    const attempt = vi.fn(async (_zone: Zone | null) => {
+      throw new ScrapeError('product_not_found', 'empty');
     });
-
-    expect(res.inStock).toBe(false);
+    await expect(
+      runWithGeoFallback({
+        logger: log,
+        config: { geoRetry: { enabled: false } },
+        attempt,
+      }),
+    ).rejects.toMatchObject({ type: 'product_not_found' });
     expect(attempt).toHaveBeenCalledTimes(1);
   });
 
   it('caps the sweep at maxZonesToTry', async () => {
-    const attempt = vi.fn(async (_zone: Zone | null) => oos(100));
+    const attempt = vi.fn(async (_zone: Zone | null) => {
+      throw new ScrapeError('product_not_found', 'empty');
+    });
     await runWithGeoFallback({
       logger: log,
       config: { geoRetry: { maxZonesToTry: 2 } },
       attempt,
-    });
+    }).catch(() => undefined);
 
     // 1 default + 2 zones = 3 total attempts.
     expect(attempt).toHaveBeenCalledTimes(3);

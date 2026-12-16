@@ -140,7 +140,21 @@ describe('carrefourAdapter.scrape', () => {
     vi.unstubAllGlobals();
   });
 
-  it('asks for regions with a browser User-Agent and adopts the zone with stock', async () => {
+  it('asks for regions with a browser User-Agent and calls a product only another zone sells region_unavailable', async () => {
+    stubFetch((url) => {
+      if (url.includes('/checkout/pub/regions')) return { status: 200, body: [{ id: 'REG_CABA' }] };
+      if (url.includes('regionId=REG_CABA')) {
+        return { status: 200, body: lavandina({ Price: 2100, IsAvailable: true, AvailableQuantity: 4 }) };
+      }
+      return { status: 200, body: [] };
+    });
+    const err = await run().catch((e: unknown) => e);
+    expect(err).toMatchObject({ type: 'region_unavailable' });
+    const regions = calls.find((c) => c.url.includes('/checkout/pub/regions'));
+    expect(regions?.userAgent).toBe(BROWSER_USER_AGENT);
+  });
+
+  it('never takes another zone\'s price: out of stock here stays out of stock', async () => {
     stubFetch((url) => {
       if (url.includes('/checkout/pub/regions')) return { status: 200, body: [{ id: 'REG_CABA' }] };
       if (url.includes('regionId=REG_CABA')) {
@@ -149,9 +163,9 @@ describe('carrefourAdapter.scrape', () => {
       return { status: 200, body: lavandina({}) };
     });
     const r = await run();
-    expect(r).toMatchObject({ inStock: true, price: 2100, zoneUsed: 'caba' });
-    const regions = calls.find((c) => c.url.includes('/checkout/pub/regions'));
-    expect(regions?.userAgent).toBe(BROWSER_USER_AGENT);
+    expect(r).toMatchObject({ inStock: false, price: 0 });
+    expect(r.zoneUsed).toBeUndefined();
+    expect(calls.some((c) => c.url.includes('/checkout/pub/regions'))).toBe(false);
   });
 
   it('keeps the lavandina out of stock when no zone has it', async () => {

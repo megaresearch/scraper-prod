@@ -317,9 +317,10 @@ Prices need a `PHPSESSID` bound to one sucursal. reCAPTCHA Enterprise scores the
 
 1. Primary: `phpSessId` + `canaryEan`.
 2. Fallbacks: `maxiSessions[]`, each bound to another sucursal (`--append` on the login script).
-3. First session that returns a numeric `data-price` wins.
-4. Every canary comes back `private` → `auth_required` (cookies are dead; re-seed from a residential IP).
-5. At least one cookie is alive and this EAN is in none of them → `product_not_found` (seed another sucursal; don't rotate the cookie).
+3. First session that returns a numeric `data-price` (from the main product's button, never a related-products card) wins, canary or not.
+4. A session only counts as verified when its own `canaryEan` still shows a price. No verified session → `auth_required` (cookies are dead or unverifiable; re-seed from a residential IP, with a high-stock canary).
+5. A verified session lists the EAN with its price hidden → `price_missing` (it hides when that sucursal runs out; hidden from the client, not "not found").
+6. No verified session has the EAN in its catalog (empty fragment) → `product_not_found` (seed another sucursal; don't rotate the cookie).
 
 `maxiCarrefourLogin.autoLogin` defaults to **false**. Only when it is `true` does a miss call `refreshCookie()` (Playwright, process-level singleton, writes the new cookie back to `phpSessId`). Leave it off on EC2.
 

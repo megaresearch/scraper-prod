@@ -316,7 +316,10 @@ async function crawlQuery(query: string, signal: AbortSignal | undefined): Promi
 async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
   const pr = ctx.externalId?.trim();
   if (!pr) {
-    throw new ScrapeError('product_not_found', 'La Gallega scrape called without an external_id');
+    // Our mapping is incomplete; the product may well exist. Not retried.
+    throw new ScrapeError('unknown', 'La Gallega mapping has no external_id (configuration error)', {
+      retryable: false,
+    });
   }
   const html = await fetchGallega(`/productosdet.asp?Pr=${encodeURIComponent(pr)}`, ctx.signal, REQUEST_TIMEOUT_MS);
   return parseLaGallegaHtml(html, ctx);

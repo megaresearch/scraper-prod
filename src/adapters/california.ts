@@ -303,7 +303,10 @@ async function resolveExternalId(canonicalUrl: string, signal?: AbortSignal): Pr
 async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
   const id = ctx.externalId?.trim();
   if (!id) {
-    throw new ScrapeError('product_not_found', 'California scrape called without an external_id');
+    // Our mapping is incomplete; the product may well exist. Not retried.
+    throw new ScrapeError('unknown', 'California mapping has no external_id (configuration error)', {
+      retryable: false,
+    });
   }
   const json = await fetchCaliforniaJson(
     `${STORE_API}/${encodeURIComponent(id)}`,
@@ -311,8 +314,9 @@ async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
     REQUEST_TIMEOUT_MS,
   );
   const product = json as StoreProduct;
+  // A missing product is a 404 (handled above); a 200 without one is a body we can't read.
   if (!product || typeof product !== 'object' || !product.id) {
-    throw new ScrapeError('product_not_found', `California product ${id} returned no data`);
+    throw new ScrapeError('parse_failed', `California product ${id} returned no product data`);
   }
   return parseCaliforniaProduct(product, ctx);
 }

@@ -12,7 +12,7 @@ import type { ScrapeResult } from '../adapters/types.js';
 import type { ClassifiedError } from './classifyError.js';
 import { flattenPromotions } from './promotions.js';
 import { loadLastKnownRegular } from '../shared/regularHistory.js';
-import { WEB_REGULAR_POLICIES, decideWebRegular, pageUnread } from '../shared/regularPolicy.js';
+import { decideWebRegular, isWebSource, pageUnread, webOfferSignal } from '../shared/regularPolicy.js';
 
 // =============================================================================
 // Types matching DB rows we read
@@ -165,26 +165,32 @@ export async function recordJobSuccess(
   // the original site response is still auditable.
   const outOfStock = result.inStock === false;
 
-  // Decision 3: on chains that can show an offer without the struck price,
-  // the regular is the last one known in the chain (30 days), or empty.
+  // Decision 3, in every chain: when the page shows only the offer (an offer
+  // badge without the struck price, or the struck price's page unread), the
+  // regular is the last one known in the chain (30 days), or empty. The
+  // history is read only when there is such a signal.
   let listPrice = result.listPrice;
   const regularMarks: Record<string, unknown> = {};
-  const policy = args.supermarketId ? WEB_REGULAR_POLICIES[args.supermarketId] : undefined;
-  const unread = pageUnread(result.rawData as Record<string, unknown> | undefined);
-  if (policy && (!policy.onlyWhenPageUnread || unread) && !outOfStock && args.productId && args.supermarketId) {
+  const rawData = result.rawData as Record<string, unknown> | undefined;
+  const webPrice = {
+    price: result.price,
+    listPrice,
+    promotions: result.promotions,
+    pageUnread: pageUnread(rawData),
+  };
+  if (
+    !outOfStock &&
+    args.productId &&
+    args.supermarketId &&
+    isWebSource(rawData?.source) &&
+    webOfferSignal(webPrice) !== null
+  ) {
     try {
       const history = await loadLastKnownRegular({
         productId: args.productId,
         supermarketId: args.supermarketId,
       });
-      const decision = decideWebRegular({
-        price: result.price,
-        listPrice,
-        promotions: result.promotions,
-        policy,
-        history,
-        pageUnread: unread,
-      });
+      const decision = decideWebRegular({ ...webPrice, history });
       if (decision.kind === 'from_history') {
         listPrice = decision.listPrice;
         regularMarks.regular_from_history = decision.mark;

@@ -85,7 +85,7 @@ cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
 | Ofertas en La Reina o La Genovesa (`unparsed_offer`) | Una fila con `raw_data.unparsed_offer`: la web muestra una oferta que el adaptador todavía no lee | Al momento |
 | **Precios** | | |
 | Salto del regular (`regular_jump`) | El regular cambia más de un 20 % (umbral editable) contra el último día con regular, en la misma zona | Resumen |
-| Regular que baja sin oferta (`regular_drop_without_offer`) | El regular baja más de un 10 % (umbral editable) sin tachado, oferta ni promoción del producto. Es lo que marca el Poett aerosol de Maxi Carrefour como se publicó | Resumen |
+| Regular que baja sin oferta (`regular_drop_without_offer`) | El regular baja más de un 10 % (umbral editable) sin tachado, oferta ni una promoción que lo explique. En la web, un cartel de oferta sin precio (“En oferta”, “Folleto Maxi”) no lo explica: dice que el precio es la oferta; en un folleto o una visita, una condición como “12 unidades” sí. Es lo que marca el Poett aerosol de Maxi Carrefour como se publicó, y las bajas que el sistema no cambia solo porque pueden ser un precio nuevo | Resumen |
 | Regular de días atrás o vacío (`regular_from_history`) | La fuente mostró solo la oferta y la fila lleva el último regular conocido (`raw_data.regular_from_history`) o va sin regular (`raw_data.regular_missing`). Reglas en `src/shared/regularPolicy.ts` | Resumen |
 | Oferta y regular invertidos (`offer_not_below_regular`) | Precio_c/Oferta 1 o 2 igual al regular o mayor | Resumen |
 | Lejos de las otras cadenas (`far_from_peers`) | El regular (o el más bajo, sin regular) a un 50 % o más de la mediana de las otras cadenas del mismo canal, con al menos dos (los dos umbrales, editables) | Resumen |

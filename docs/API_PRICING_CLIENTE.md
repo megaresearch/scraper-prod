@@ -295,19 +295,32 @@ lleva al inicio del sitio): eso no alcanza para saber si tiene stock, y no hay r
 
 ### 5.2 Cuando la fuente muestra solo el precio de oferta
 
-Algunas fuentes publican el precio de oferta sin el precio habitual: los folletos, y algunas
-páginas que muestran la oferta sin el precio tachado. En esos registros:
+Algunas fuentes publican el precio de oferta sin el precio habitual. La regla es la misma en
+todas las cadenas, web o folleto:
+
+- un **folleto** que trae un solo precio;
+- una **página web** con un cartel de oferta (por ejemplo `"En oferta"` o `"Folleto Maxi"`)
+  que no trae precio tachado ni un precio, porcentaje o cantidad propios.
+
+En esos registros:
 
 - `Precio_Regular` lleva el último precio regular conocido del producto en esa cadena, si es de
-  los últimos 30 días, y `Precio_c_Oferta_1` lleva el precio de oferta.
+  los últimos 30 días y es más alto que el precio publicado, y `Precio_c_Oferta_1` lleva el
+  precio de oferta.
 - Si no hay un regular de los últimos 30 días, `Precio_Regular` viene **vacío (`""`)** aunque
   `Estado` sea `"Disponible"`, y el precio está en `Precio_c_Oferta_1`. `DIFF_VS_EDP` e
   `IDX_VS_COMPETENCIA`, que se calculan con el regular, también vienen vacíos.
+- Si el último regular conocido no es más alto que el precio publicado, ese precio va como
+  `Precio_Regular`.
 
 | Fuente | `Precio_Regular` | `Precio_c_Oferta_1` | `Promocion_1` |
 |--------|------------------|---------------------|---------------|
 | Folleto a $2.199; regular de la cadena hace 10 días: $3.229 | `"3229"` | `"2199"` | `"Folleto"` |
 | Folleto a $2.199; sin regular en los últimos 30 días | `""` | `"2199"` | `"Folleto"` |
+| Página web con el cartel "En oferta" a $2.570, sin tachado; regular de la cadena hace 7 días: $3.756 | `"3756"` | `"2570"` | `"En oferta"` |
+
+Un precio que baja sin ninguna de esas señales (sin tachado, cartel ni promoción) se publica
+como regular: puede ser una oferta o un precio nuevo, y no se cambia sin revisarlo.
 
 ### 5.3 Promociones: qué va en cada columna
 

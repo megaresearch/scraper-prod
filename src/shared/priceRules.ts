@@ -46,7 +46,7 @@
  */
 
 import { isSecondaryPromo } from '../adapters/promoOrder.js';
-import { OFFER_BADGE_RE } from './regularPolicy.js';
+import { DROP_REVIEW_PCT } from './regularPolicy.js';
 
 /** Version of the rules and their defaults. Bump on any change of either. */
 export const PRICE_RULES_VERSION = 1;
@@ -56,9 +56,9 @@ export const REGULAR_JUMP_PCT = 20;
 
 /**
  * A regular that drops more than this % with nothing on the page that explains
- * it. Same 10 % decision 3 uses for Maxi Carrefour drops without a struck price.
+ * it. The same 10 % the backfill uses to list drops for review (decision 3).
  */
-export const REGULAR_DROP_PCT = 10;
+export const REGULAR_DROP_PCT = DROP_REVIEW_PCT;
 
 /** How far from the other chains' median a price is "far" (percent, either way). */
 export const PEER_DEVIATION_PCT = 50;
@@ -198,15 +198,26 @@ function comparableRegular(p: PricePoint | null | undefined): number | null {
 }
 
 /**
- * A product promotion that explains a lower regular. Card, account and
- * loyalty deals do not change the shelf price, and an offer badge such as
- * "Folleto Maxi" says the price itself is an offer, so neither counts.
+ * A product promotion: not a card, account or loyalty deal, which do not
+ * change the shelf price.
  */
 export function isProductPromotion(text: string | null | undefined): boolean {
   const t = (text ?? '').trim();
   if (!t) return false;
-  if (OFFER_BADGE_RE.test(t)) return false;
   return !isSecondaryPromo({ type: 'unknown', description: t });
+}
+
+/**
+ * Whether the day's promotions explain a lower regular. A priced promotion
+ * shows in the offer columns, checked before this. What is left is a product
+ * promotion without a price: on the web that is an offer badge ("En oferta",
+ * "Folleto Maxi"), which says the price itself is the offer (decision 3), so
+ * it explains nothing; in a flyer or a store visit it is a condition such as
+ * "12 unidades", which does.
+ */
+function promotionExplainsDrop(point: PricePoint): boolean {
+  if (point.source === 'web') return false;
+  return (point.promotions ?? []).some(isProductPromotion);
 }
 
 // -----------------------------------------------------------------------------
@@ -363,8 +374,9 @@ export function checkRegularJump(
 
 /**
  * regular_drop_without_offer: the regular dropped more than `dropPct` against
- * `previous`, and the day shows no struck price, no offer price and no product
- * promotion (see {@link isProductPromotion}). A regular taken from history is
+ * `previous`, and the day shows no struck price, no offer price and no
+ * promotion that explains it (an offer badge on the web does not, see
+ * promotionExplainsDrop). A regular taken from history is
  * not a drop: it is the previous regular carried on.
  */
 export function checkRegularDropWithoutOffer(
@@ -379,7 +391,7 @@ export function checkRegularDropWithoutOffer(
   const drop = ((prev - cur) / prev) * 100;
   if (drop <= dropPct) return null;
   if (finite(point.offer) || finite(point.offer2)) return null;
-  if ((point.promotions ?? []).some(isProductPromotion)) return null;
+  if (promotionExplainsDrop(point)) return null;
   return {
     rule: 'regular_drop_without_offer',
     date: point.date,

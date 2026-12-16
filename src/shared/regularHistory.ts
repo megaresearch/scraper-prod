@@ -11,7 +11,8 @@ import {
   type RegularCandidate,
 } from './regularPolicy.js';
 
-const CANDIDATE_COLS = 'id, scraped_at, status, price, list_price, promotion_1, raw_data, supermarket_product_id';
+const CANDIDATE_COLS =
+  'id, scraped_at, status, price, list_price, promotion_1, offer_price_1, raw_data, supermarket_product_id';
 
 export interface RegularKey {
   productId: string;

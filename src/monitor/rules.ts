@@ -1055,8 +1055,8 @@ const unparsedOffer: MonitorRule = {
 
 const REGULAR_REASON_TEXT: Record<string, string> = {
   flyer_single_price: 'el folleto trae un solo precio',
-  offer_badge: 'la web muestra el cartel de folleto sin el precio tachado',
-  drop_without_struck: 'el precio bajó sin tachado ni promoción',
+  offer_badge: 'la web muestra un cartel de oferta sin precio ni tachado',
+  drop_without_struck: 'el precio bajó sin tachado ni promoción, y se revisó como oferta',
   page_unread: 'no se pudo leer la página con el precio tachado y el precio bajó',
 };
 

@@ -194,12 +194,23 @@ describe('checkRegularDropWithoutOffer', () => {
     ).toBeNull();
   });
 
-  it('a product promotion explains it; a card deal or an offer badge does not', () => {
-    const at = (promo: string) =>
-      checkRegularDropWithoutOffer(prev, point('2026-11-02', { regular: 850, promotions: [promo, null] }));
-    expect(at('2do al 70%')).toBeNull();
+  it('a product promotion with its price explains it; a card deal or an offer badge does not', () => {
+    const at = (promo: string, over: Partial<PricePoint> = {}) =>
+      checkRegularDropWithoutOffer(prev, point('2026-11-02', { regular: 850, promotions: [promo, null], ...over }));
+    expect(at('2do al 70%', { offer: 553 })).toBeNull();
     expect(at('25% Tarjeta Carrefour')).not.toBeNull();
+    // On the web, a product promotion without a price is an offer badge, in any chain.
     expect(at('Folleto Maxi')).not.toBeNull();
+    expect(at('En oferta')).not.toBeNull();
+    expect(at('Promoción')).not.toBeNull();
+  });
+
+  it('in a flyer or a store visit, a condition without a price explains it', () => {
+    const at = (source: PricePoint['source']) =>
+      checkRegularDropWithoutOffer(prev, point('2026-11-02', { regular: 850, source, promotions: ['12 unidades', null] }));
+    expect(at('revista')).toBeNull();
+    expect(at('instore')).toBeNull();
+    expect(at('web')).not.toBeNull();
   });
 
   it('a regular carried from history is not a drop', () => {
@@ -404,11 +415,11 @@ describe('building points', () => {
     expect(priceSourceOf(undefined)).toBe('web');
   });
 
-  it('tells product promotions from card and loyalty deals and offer badges', () => {
+  it('tells product promotions from card and loyalty deals', () => {
     expect(isProductPromotion('2do al 70%')).toBe(true);
+    expect(isProductPromotion('Folleto Maxi')).toBe(true);
     expect(isProductPromotion('Tarjeta Coto 20%')).toBe(false);
     expect(isProductPromotion('PROMO-2do al 50% Mi Crf Max 8 unidades')).toBe(false);
-    expect(isProductPromotion('Folleto Maxi')).toBe(false);
     expect(isProductPromotion('  ')).toBe(false);
   });
 });

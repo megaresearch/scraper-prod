@@ -50,6 +50,17 @@ Mercado Libre no va por el proxy: usa la API oficial, que responde desde EC2.
 
 La Anónima, además, rota la IP de salida cuando un exit del proxy recibe 403 (`fetchLaAnonimaHtml`). El agent común es sticky; un solo exit bloqueado dejaba toda la cadena en 403.
 
+## El regular cuando la web muestra solo la oferta
+
+Decisión 3 del reporte del cliente de diciembre de 2026, en todas las cadenas web (`src/shared/regularPolicy.ts`). Al guardar, el worker (`src/worker/persist.ts`) mira si la página dice que el precio es solo la oferta:
+
+- **Un cartel de oferta:** la promoción de Promoción_1 es del producto (no de tarjeta ni de fidelidad) y no trae precio, porcentaje, monto ni una cantidad que se pueda calcular (`isOfferBadge`), y no hay precio tachado. Se reconoce por lo que trae, no por su texto: “En oferta” en Átomo, “Folleto Maxi”, “Ahorro al Máximo”, “Ofertón - Solo por hoy”, “Oferta por Bulto” y “Oportunidad Maxi” en Maxi Carrefour, “Promoción” en La Coope en casa. Un cartel nuevo no necesita código.
+- **La página del tachado sin leer:** el adaptador marca `raw_data.price_block = 'unread'` (hoy, Super Mami) y no hay promoción del producto.
+
+Solo entonces busca el último regular de ese producto en la cadena, de los últimos 30 días y de cualquier mapeo activo. No cuentan como regular un precio bajo un cartel, el precio único de un folleto ni una fila con el regular ya inferido. Con un cartel, el regular conocido va a `list_price` si es más alto que el precio, con `raw_data.regular_from_history`; sin regular en 30 días, `raw_data.regular_missing = true` y la vista deja Precio_Regular vacío; si no es más alto, la fila queda como vino. Con la página sin leer, el regular conocido va a `list_price` si el precio está más de un 3 % debajo.
+
+Una baja sin ninguna de esas señales queda como vino, en cualquier cadena: puede ser una oferta o un precio nuevo. El monitoreo la marca (“Regular que baja sin oferta”) y hacia atrás solo se aplican las revisadas (`scripts/backfill-regular-history.ts --drops-file`).
+
 ## VTEX — la fábrica
 
 Carrefour, Vea, Jumbo, Disco, Día, Cordiez, Supertop, Comodín, Changomas, Josimar y El Abastecedor hablan el mismo idioma. La lógica está en `src/adapters/vtex.ts` (`createVtexAdapter`). El archivo de la cadena solo pasa id, host y, a veces, una excepción.
@@ -166,6 +177,7 @@ Diferencias que ya mordieron:
 - **Un 404 durante una caída no es "no existe".** Si hubo un 5xx en los últimos 30 minutos, un 404 o una landing vacía son `site_server_error` y se reintentan. Todos los 404 históricos se recuperaron así.
 - **`ProductDetailN` vacío** en una landing sana del propio registro (`/_/A-<externalId>` en `canonicalLink.recordState` o `contentPath`) es `product_not_found`; cualquier otra forma, `selector_failed`.
 - **Stock:** solo el texto exacto "Disponible" es en stock ("No disponible" no). Los valores reales son "Disponible" y "Agotado".
+- **El tachado está solo en la ficha.** El JSON trae el precio sin la línea “antes”. Si la ficha no se pudo leer, el adaptador marca `raw_data.price_block = 'unread'` y el worker toma un precio más de un 3 % debajo del último regular como oferta (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)).
 
 ## La Anónima (`la-anonima`)
 
@@ -205,7 +217,7 @@ URL: `/atomo-ecommerce/<categoria>/<id>-<slug>---<EAN>.html`. El `external_id` e
 - `brand.name` del theme viene literal como `"$shop.name"`. No se publica marca.
 - El precio a veces llega con punto de miles (`"2.276"` = 2276). Tomarlo como decimal guarda $2.28. El parser trata como miles a los grupos de exactamente 3 dígitos.
 - Desde EC2 la conexión TCP se rechaza (`fetch failed`). Va por el proxy (`atomo` está en el default).
-- Promos: el JSON `data-product` del theme trae `has_discount` y `regular_price_amount`. Con descuento real, el regular va a `list_price` y el precio del JSON-LD es la oferta. Muchas fichas dicen “¡En oferta!” (`product-on-sale` en el `<body>`) **sin** descuento (`has_discount:false`, sin tachado). Eso queda como texto “En oferta”.
+- Promos: el JSON `data-product` del theme trae `has_discount` y `regular_price_amount`. Con descuento real, el regular va a `list_price` y el precio del JSON-LD es la oferta. Muchas fichas dicen “¡En oferta!” (`product-on-sale` en el `<body>`) **sin** descuento (`has_discount:false`, sin tachado). Eso queda como texto “En oferta”, y es un cartel de oferta: el precio es la oferta y el regular sale del historial (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)). Un producto que está a $3.756 baja, por ejemplo, a $2.570 las semanas que tiene el cartel.
 
 Búsqueda: `?controller=search&s=<ean>`, y solo se acepta un resultado cuya URL termine en `---<EAN>.html`.
 
@@ -232,6 +244,8 @@ URL: `/producto/<slug>/<id>`. El id del final es el `external_id`. El slug es co
 El detalle **no** trae GTIN, así que un scrape no completa el EAN del maestro por sí solo. La búsqueda sí indexa el código: `POST /api/articulos/pagina_busqueda` con `termino` = EAN. Un EAN inventado vuelve con `cantidad_articulos: 0`, sin carrusel de recomendados, así que un resultado no vacío se toma como match exacto.
 
 El precio es el de la sucursal default. Un barrido por sucursal solo se prende si `supermarkets.config.lcecZoneParam` está seteado (igual que `cotoZoneParam` en Coto).
+
+En la historia hay filas con la promoción “Promoción” sin precio tachado ni precio propio (del 31/07 al 05/10 de 2026): son carteles de oferta y siguen la regla general (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)).
 
 ## Maxiconsumo (`maxiconsumo`)
 
@@ -263,10 +277,7 @@ La respuesta es un fragmento HTML. Nombre, marca, EAN y categoría están en `da
 
 Promos: los productos de folleto traen `data-saleName="Folleto Maxi"` en el `.cart_button`. Algunos además muestran el regular tachado (`.p_item_card_discounted_number_price <s>$ 3.829,00</s>` y `.p_item_card_discount_percentage`). En ese caso `data-price` **ya es** el precio de promo: el tachado va a `list_price` y `data-price` queda como oferta. Sin tachado, el folleto es solo texto. Se lee solo lo que está antes de “Productos Relacionados”, porque las tarjetas relacionadas traen sus propias cucardas. “Compra mínima: 3 unidades” no es una promo.
 
-**El regular cuando no hay tachado** (decisión 3 del reporte del cliente de diciembre de 2026, `src/shared/regularPolicy.ts`). Al guardar, el worker busca el último regular de ese producto en Maxi Carrefour de los últimos 30 días (de cualquier mapeo activo; no cuentan las filas de folleto sin tachado ni las que ya tenían el regular inferido):
-
-- Con “Folleto Maxi” y sin tachado, `data-price` es la oferta: el regular conocido va a `list_price` y la fila lleva `raw_data.regular_from_history`. Sin regular en 30 días, `raw_data.regular_missing = true` y la vista deja Precio_Regular vacío.
-- Sin tachado ni promoción, una baja de más del 10 % contra ese regular también es oferta, con la misma marca (`reason: 'drop_without_struck'`). El monitoreo la marca para revisarla.
+**El regular cuando no hay tachado:** cualquier `data-saleName` sin tachado es un cartel de oferta y sigue la regla general (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)). “Oferta por Bulto” es el precio por unidad comprando el bulto (la ficha dice “Compra mínima: 12 unidades” y `data-unitType="package"`): por ejemplo, $1.299 contra un regular de $2.179, que vuelve cuando termina la oferta. Hasta diciembre de 2026, una baja de más del 10 % sin tachado ni cartel también se tomaba como oferta; ya no, porque muchas eran precios nuevos que duraron.
 
 ### Cómo se consigue el precio en producción
 

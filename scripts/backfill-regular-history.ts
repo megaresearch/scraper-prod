@@ -1,18 +1,24 @@
 /**
  * Decision 3 backwards: rows where the source showed only the offer get the
  * chain's last regular of the previous 30 days, or the regular_missing flag.
- * Same rules as the writers (src/shared/regularPolicy.ts):
+ * Same rules as the writers (src/shared/regularPolicy.ts), in every chain:
  *
  *   - flyer rows (raw_data.source revista / revista-carry-forward) with a
  *     single price;
- *   - web rows of chains in WEB_REGULAR_POLICIES (Maxi Carrefour) under an
- *     offer badge ("Folleto Maxi") without the struck price, or with a drop
- *     of more than the policy's % and nothing else on the page;
- *   - Super Mami rows whose product page was not read (the struck price is
- *     only there). Rows written before the adapter marked it
- *     (raw_data.price_block) count as unread when they carry, without a
- *     struck price, the same price that was the offer on the product's
- *     previous row, at most 3 days before.
+ *   - web rows with an offer badge in Promoción_1 and no struck price: a
+ *     product promotion that gives no price ("En oferta", "Folleto Maxi",
+ *     "Promoción");
+ *   - web rows whose page with the struck price was not read, more than 3 %
+ *     below the last regular. Rows of a chain that marks unread pages
+ *     (raw_data.price_block, today Super Mami) written before the adapter
+ *     marked them count as unread when they carry, without a struck price,
+ *     the same price that was the offer on the previous row, at most 3 days
+ *     before.
+ *
+ * Every chain by default, and the rows of paused mappings too: they do not
+ * reach the client today, but would come back uncorrected if the mapping is
+ * reactivated. A paused mapping's rows prove a regular only for themselves,
+ * never for another mapping: a mapping can be paused because it was wrong.
  *
  * Each product is walked in date order, so a regular inferred for one row is
  * never proof for a later one. Rows already flagged are left as they are, and
@@ -20,12 +26,20 @@
  * (raw_data.regular_from_review), which count as proof like the writers do.
  * History before --from counts as proof but is not changed.
  *
- * Drops without a struck price are only applied with --drops (all of them)
+ * Except a flagged row whose regular came from a row that no longer proves
+ * one (an "Ofertón - Solo por hoy" price, before every badge counted): it is
+ * decided again as if it had no flag, and logged as `redo_<reason>`. If the
+ * new decision is a drop without signal, it stays as it was.
+ *
+ * Drops without any signal (more than 10 % below the last regular, no struck
+ * price, no product promotion) are only applied with --drops (all of them)
  * or --drops-file=PATH (the ones someone reviewed and called offers). Looking
  * back, many are lasting price cuts, not offers (on the dump of 2026-12-15:
  * 1,009 rows of 55 Maxi Carrefour products, a median of 16 days each), so by
- * default they go to the log as `drop_candidate` for review and stay as
- * they are. Going forward the worker flags them and the monitoring marks them.
+ * default they go to the log as `drop_candidate` and stay as they are. Each
+ * chain's drops also go to a list next to the log
+ * (`<log>-bajas-<chain>.txt`), one line per drop, commented out: uncommenting
+ * a line and passing the file as --drops-file applies that drop.
  *
  * The drops file has one offer per line: `EAN,YYYY-MM-DD`, the first day of
  * the drop in Argentina as the dry run logs it, or a bare `EAN` for every
@@ -41,25 +55,30 @@ import { db } from '../src/shared/db.js';
 import { flattenPromotions } from '../src/worker/promotions.js';
 import type { Promotion } from '../src/adapters/types.js';
 import {
+  DROP_REVIEW_PCT,
   REGULAR_LOOKBACK_DAYS,
-  WEB_REGULAR_POLICIES,
   decideFlyerRegular,
   decideWebRegular,
+  isWebSource,
   pickLastRegular,
+  provenRegular,
+  webDropFromHistory,
+  type KnownRegular,
   type RegularCandidate,
   type RegularDecision,
 } from '../src/shared/regularPolicy.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 const apply = process.argv.includes('--apply');
 const includeDrops = process.argv.includes('--drops');
 const dropsFile = argVal('drops-file');
 const fromDate = argVal('from') ?? '2026-07-31';
 const toDate = argVal('to');
-const chains = (argVal('chains') ?? 'maxi-carrefour,mami,makro,vital,rosental,maxicomodin')
-  .split(',')
+const chainsArg = argVal('chains')
+  ?.split(',')
   .map((s) => s.trim())
   .filter(Boolean);
 const PAGE = 1000;
@@ -106,6 +125,7 @@ function asCandidate(row: Row): RegularCandidate {
     price: row.price,
     list_price: row.list_price,
     promotion_1: row.promotion_1,
+    offer_price_1: row.offer_price_1,
     raw_data: raw,
   };
 }
@@ -114,27 +134,58 @@ interface Change {
   row: Row;
   chain: string;
   ean: string | null;
-  decision: Exclude<RegularDecision, { kind: 'as_scraped' }>;
+  /** `as_scraped` only for a redo: the flag goes and the row keeps its own price as the regular. */
+  decision: RegularDecision;
   listPrice: number | null;
   offerPrice1: number | null;
+  /** A flagged row decided again: what it carried before. */
+  redoOf?: { snapshotId: number; listPrice: number | null; offerPrice1: number | null };
 }
 
-async function loadChain(chain: string): Promise<{ rows: Row[]; productBySp: Map<string, { product: string; ean: string | null }> }> {
-  const maps: Array<{ id: string; product_id: string; products: { ean: string | null } | null }> = [];
+/** The reason a change goes to the log with. */
+function changeReason(c: Change): string {
+  const base = c.decision.kind === 'missing' ? 'regular_missing' : c.decision.kind === 'as_scraped' ? 'as_scraped' : c.decision.mark.reason;
+  return c.redoOf ? `redo_${base}` : base;
+}
+
+/** The snapshot a flag's regular came from, or null. */
+function markSnapshotId(rfh: unknown): number | null {
+  const id = Number((rfh as { snapshot_id?: unknown } | null)?.snapshot_id);
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+interface Mapping {
+  product: string;
+  ean: string | null;
+  active: boolean;
+}
+
+/** Every chain, unless --chains names some. */
+async function loadChains(): Promise<string[]> {
+  if (chainsArg && chainsArg.length > 0) return chainsArg;
+  const data = (await withRetry('chains', () => db.from('supermarkets').select('id').order('id'))) as unknown as Array<{
+    id: string;
+  }>;
+  return (data ?? []).map((c) => c.id);
+}
+
+async function loadChain(chain: string): Promise<{ rows: Row[]; mappingBySp: Map<string, Mapping> }> {
+  const maps: Array<{ id: string; product_id: string; is_active: boolean; products: { ean: string | null } | null }> = [];
   for (let from = 0; ; from += PAGE) {
     const data = await withRetry(`mappings ${chain}`, () =>
       db
         .from('supermarket_products')
-        .select('id, product_id, products(ean)')
+        .select('id, product_id, is_active, products(ean)')
         .eq('supermarket_id', chain)
-        .eq('is_active', true)
         .order('id', { ascending: true })
         .range(from, from + PAGE - 1),
     );
     maps.push(...((data ?? []) as unknown as typeof maps));
     if (!data || data.length < PAGE) break;
   }
-  const productBySp = new Map(maps.map((m) => [m.id, { product: m.product_id, ean: m.products?.ean ?? null }]));
+  const mappingBySp = new Map<string, Mapping>(
+    maps.map((m) => [m.id, { product: m.product_id, ean: m.products?.ean ?? null, active: m.is_active === true }]),
+  );
   const since = new Date(Date.parse(`${fromDate}T00:00:00Z`) - REGULAR_LOOKBACK_DAYS * 86_400_000).toISOString();
   const rows: Row[] = [];
   for (let i = 0; i < maps.length; i += ID_CHUNK) {
@@ -159,7 +210,7 @@ async function loadChain(chain: string): Promise<{ rows: Row[]; productBySp: Map
       if (data.length < PAGE) break;
     }
   }
-  return { rows, productBySp };
+  return { rows, mappingBySp };
 }
 
 /** The product's previous web row with a price, as this run leaves it (its regular may be inferred). */
@@ -172,8 +223,9 @@ interface PrevPrice {
 const UNREAD_CARRY_DAYS = 3;
 
 /**
- * Super Mami before the adapter marked unread pages: the row carries, without
- * a struck price, the price that was the offer on the previous row.
+ * A chain that marks unread pages (Super Mami), before its adapter did: the
+ * row carries, without a struck price, the price that was the offer on the
+ * previous row.
  */
 function unreadBeforeMark(row: Row, price: number, listPrice: number | null, prev: PrevPrice | null): boolean {
   if (row.pb === 'unread') return true;
@@ -184,27 +236,40 @@ function unreadBeforeMark(row: Row, price: number, listPrice: number | null, pre
 }
 
 function decide(
-  chain: string,
   row: Row,
-  history: ReturnType<typeof pickLastRegular>,
-  prev: PrevPrice | null = null,
-): Change['decision'] | null {
+  history: KnownRegular | null,
+  prev: PrevPrice | null,
+  marksUnread: boolean,
+): Exclude<RegularDecision, { kind: 'as_scraped' }> | null {
   if (row.status !== 'ok' || row.rfh != null || row.rm === true || row.rfr != null) return null;
   const price = num(row.price);
   if (price === null || price <= 0) return null;
   const listPrice = num(row.list_price);
-  let d: RegularDecision;
   if (row.source && FLYER_SOURCES.has(row.source)) {
-    d = decideFlyerRegular({ selling: price, listPrice, history });
-  } else if (!row.source && WEB_REGULAR_POLICIES[chain]) {
-    const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
-    const policy = WEB_REGULAR_POLICIES[chain]!;
-    const pageUnread = policy.onlyWhenPageUnread ? unreadBeforeMark(row, price, listPrice, prev) : false;
-    d = decideWebRegular({ price, listPrice, promotions, policy, history, pageUnread });
-  } else {
-    return null;
+    const d = decideFlyerRegular({ selling: price, listPrice, history });
+    return d.kind === 'as_scraped' ? null : d;
   }
-  return d.kind === 'as_scraped' ? null : d;
+  if (!isWebSource(row.source)) return null;
+  const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
+  const pageUnread = row.pb === 'unread' || (marksUnread && unreadBeforeMark(row, price, listPrice, prev));
+  const web = { price, listPrice, promotions, pageUnread };
+  const d: RegularDecision = decideWebRegular({ ...web, history });
+  if (d.kind !== 'as_scraped') return d;
+  return webDropFromHistory({ ...web, history });
+}
+
+/** The raw_data marks a decision leaves on the row. */
+function marksOf(d: RegularDecision): Record<string, unknown> {
+  if (d.kind === 'from_history') return { regular_from_history: d.mark };
+  if (d.kind === 'missing') return { regular_missing: true };
+  return {};
+}
+
+/** The later of two known regulars. */
+function latest(a: KnownRegular | null, b: KnownRegular | null): KnownRegular | null {
+  if (!a) return b;
+  if (!b) return a;
+  return Date.parse(b.scrapedAt) > Date.parse(a.scrapedAt) ? b : a;
 }
 
 /** Argentina calendar day of a timestamp (UTC-3, no daylight saving). */
@@ -227,6 +292,62 @@ function readDropsFile(path: string): { products: Set<string>; drops: Set<string
       else drops.add(`${ean},${day}`);
     });
   return { products, drops };
+}
+
+/**
+ * One list per chain of the drops left as they are, next to the change log:
+ * a line per drop (its first day), commented out, so the file works as
+ * --drops-file once the lines that are offers are uncommented.
+ */
+function writeDropLists(logPath: string, drops: Change[]): string[] {
+  type Drop = { ean: string; first: Row; last: Row; days: number; regular: number; regularFrom: string };
+  const byChain = new Map<string, Map<string, Drop>>();
+  for (const c of drops) {
+    if (c.decision.kind !== 'from_history' || c.ean == null) continue;
+    const list = byChain.get(c.chain) ?? new Map<string, Drop>();
+    byChain.set(c.chain, list);
+    const key = `${c.ean}|${c.decision.mark.snapshot_id}`;
+    const d = list.get(key);
+    if (d) {
+      d.days++;
+      d.last = c.row;
+    } else {
+      list.set(key, {
+        ean: c.ean,
+        first: c.row,
+        last: c.row,
+        days: 1,
+        regular: c.decision.mark.regular,
+        regularFrom: arDay(c.decision.mark.scraped_at),
+      });
+    }
+  }
+  const base = join(dirname(logPath), basename(logPath, '.jsonl'));
+  const paths: string[] = [];
+  for (const [chain, list] of [...byChain].sort(([a], [b]) => a.localeCompare(b))) {
+    const lines = [...list.values()]
+      .sort((a, b) => a.ean.localeCompare(b.ean) || a.first.scraped_at.localeCompare(b.first.scraped_at))
+      .map(
+        (d) =>
+          `# ${d.ean},${arDay(d.first.scraped_at)}  # ${num(d.first.price)} contra ${d.regular} del ${d.regularFrom}, ` +
+          `${d.days} ${d.days === 1 ? 'fila' : 'filas'} hasta el ${arDay(d.last.scraped_at)}`,
+      );
+    const path = `${base}-bajas-${chain}.txt`;
+    writeFileSync(
+      path,
+      [
+        `# Bajas sin señal en ${chain}: el precio quedó más de ${DROP_REVIEW_PCT} % debajo del último regular,`,
+        '# sin precio tachado ni promoción. Pueden ser ofertas o precios nuevos, y se dejaron como estaban.',
+        '# Para aplicar una como oferta, sacale el "# " del principio y pasá este archivo con --drops-file.',
+        '# Formato: EAN,primer día de la baja (Argentina). Lo que sigue al segundo # es para leer.',
+        ...lines,
+        '',
+      ].join('\n'),
+      { mode: 0o600 },
+    );
+    paths.push(path);
+  }
+  return paths;
 }
 
 async function main(): Promise<void> {
@@ -257,47 +378,97 @@ async function main(): Promise<void> {
     : reviewed
       ? `reviewed drops (${reviewed.drops.size} + ${reviewed.products.size} whole products)`
       : 'drops logged only';
+  const chains = await loadChains();
   console.log(
-    `regular history backfill | ${chains.join(',')} | ${fromDate}..${toDate ?? 'now'} | ${dropsLabel} | ${apply ? 'APPLY' : 'dry-run'}`,
+    `regular history backfill | ${chainsArg ? chains.join(',') : `all ${chains.length} chains`} | ${fromDate}..${toDate ?? 'now'} | ${dropsLabel} | ${apply ? 'APPLY' : 'dry-run'}`,
   );
   const stats: Record<string, Record<string, number>> = {};
   const changes: Change[] = [];
   const dropCandidates: Change[] = [];
 
   for (const chain of chains) {
-    const { rows, productBySp } = await loadChain(chain);
+    const { rows, mappingBySp } = await loadChain(chain);
+    const marksUnread = rows.some((r) => r.pb === 'unread');
     const byProduct = new Map<string, Row[]>();
     for (const row of rows) {
-      const p = productBySp.get(row.supermarket_product_id);
-      if (!p) continue;
-      const list = byProduct.get(p.product) ?? [];
+      const m = mappingBySp.get(row.supermarket_product_id);
+      if (!m) continue;
+      const list = byProduct.get(m.product) ?? [];
       list.push(row);
-      byProduct.set(p.product, list);
+      byProduct.set(m.product, list);
     }
     const s: Record<string, number> = (stats[chain] = {
       rows: rows.length,
       flyer_single_price: 0,
       offer_badge: 0,
+      page_unread: 0,
       drop_without_struck: 0,
       missing: 0,
+      paused: 0,
     });
     for (const productRows of byProduct.values()) {
       productRows.sort((a, b) => Date.parse(a.scraped_at) - Date.parse(b.scraped_at) || a.id - b.id);
-      const seen: RegularCandidate[] = [];
-      let prev: PrevPrice | null = null;
+      // Proof of a regular: rows of active mappings, and a paused mapping's own rows for itself.
+      const seenActive: RegularCandidate[] = [];
+      const seenPaused = new Map<string, RegularCandidate[]>();
+      const prevBySp = new Map<string, PrevPrice>();
+      // Whether each row walked so far proves a regular, for the flags whose proof no longer counts.
+      const proves = new Map<number, boolean>();
       for (const row of productRows) {
+        const sp = row.supermarket_product_id;
+        const mapping = mappingBySp.get(sp)!;
         const inWindow = row.scraped_at >= fromDate;
-        const history = pickLastRegular(seen, new Date(row.scraped_at));
-        const decision: Change['decision'] | null = inWindow ? decide(chain, row, history, prev) : null;
+        const at = new Date(row.scraped_at);
+        const history = mapping.active
+          ? pickLastRegular(seenActive, at)
+          : latest(pickLastRegular(seenActive, at), pickLastRegular(seenPaused.get(sp) ?? [], at));
+        const prev = prevBySp.get(sp) ?? null;
+        const staleId = inWindow && row.rfr == null ? markSnapshotId(row.rfh) : null;
+        if (staleId !== null && proves.get(staleId) === false) {
+          // Decided again, without its flag and with no struck price (it had none: the flag says so).
+          const fresh: Row = { ...row, rfh: null, list_price: null };
+          const again = decide(fresh, history, prev, marksUnread);
+          const sameMark = again?.kind === 'from_history' && again.mark.snapshot_id === staleId;
+          const isDrop = again?.kind === 'from_history' && again.mark.reason === 'drop_without_struck';
+          if (isDrop) {
+            s.redo_kept = (s.redo_kept ?? 0) + 1;
+          } else if (!sameMark) {
+            const decision: RegularDecision = again ?? { kind: 'as_scraped' };
+            const price = num(row.price)!;
+            const listPrice = decision.kind === 'from_history' ? decision.listPrice : null;
+            const offerPrice1 =
+              row.source && FLYER_SOURCES.has(row.source)
+                ? (num(row.offer_price_1) ?? price)
+                : flattenPromotions(
+                    Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [],
+                    price,
+                    listPrice,
+                  ).offer_price_1;
+            changes.push({
+              row,
+              chain,
+              ean: mapping.ean,
+              decision,
+              listPrice,
+              offerPrice1,
+              redoOf: { snapshotId: staleId, listPrice: num(row.list_price), offerPrice1: num(row.offer_price_1) },
+            });
+            s.redo = (s.redo ?? 0) + 1;
+            row.rfh = decision.kind === 'from_history' ? decision.mark : null;
+            row.rm = decision.kind === 'missing' ? true : null;
+            row.list_price = listPrice;
+            row.offer_price_1 = offerPrice1;
+          }
+        }
+        const decision = inWindow ? decide(row, history, prev, marksUnread) : null;
         let regularAfter = num(row.list_price);
-        const sp = productBySp.get(row.supermarket_product_id);
         if (
           decision &&
           decision.kind === 'from_history' &&
           decision.mark.reason === 'drop_without_struck' &&
-          !applyDrop(sp?.ean ?? null, row, decision.mark)
+          !applyDrop(mapping.ean, row, decision.mark)
         ) {
-          dropCandidates.push({ row, chain, ean: sp?.ean ?? null, decision, listPrice: decision.listPrice, offerPrice1: null });
+          dropCandidates.push({ row, chain, ean: mapping.ean, decision, listPrice: decision.listPrice, offerPrice1: null });
           s.drop_candidates = (s.drop_candidates ?? 0) + 1;
         } else if (decision) {
           const price = num(row.price)!;
@@ -309,18 +480,26 @@ async function main(): Promise<void> {
             const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
             offerPrice1 = flattenPromotions(promotions, price, listPrice).offer_price_1;
           }
-          changes.push({ row, chain, ean: sp?.ean ?? null, decision, listPrice, offerPrice1 });
+          changes.push({ row, chain, ean: mapping.ean, decision, listPrice, offerPrice1 });
           if (decision.kind === 'missing') s.missing = (s.missing ?? 0) + 1;
           else s[decision.mark.reason] = (s[decision.mark.reason] ?? 0) + 1;
+          if (!mapping.active) s.paused = (s.paused ?? 0) + 1;
           // From here on the row carries its flag, so it never proves a regular.
           if (decision.kind === 'from_history') row.rfh = decision.mark;
           else row.rm = true;
           regularAfter = listPrice;
         }
-        seen.push(asCandidate(row));
+        const candidate = asCandidate(row);
+        proves.set(row.id, provenRegular(candidate) !== null);
+        if (mapping.active) seenActive.push(candidate);
+        else {
+          const own = seenPaused.get(sp) ?? [];
+          own.push(candidate);
+          seenPaused.set(sp, own);
+        }
         const priceNow = num(row.price);
-        if (!row.source && row.status === 'ok' && priceNow !== null && priceNow > 0) {
-          prev = { scrapedAt: row.scraped_at, price: priceNow, regular: regularAfter };
+        if (isWebSource(row.source) && row.status === 'ok' && priceNow !== null && priceNow > 0) {
+          prevBySp.set(sp, { scrapedAt: row.scraped_at, price: priceNow, regular: regularAfter });
         }
       }
     }
@@ -338,16 +517,17 @@ async function main(): Promise<void> {
       context: { chain: c.chain, ean: c.ean, scraped_at: c.row.scraped_at, price: num(c.row.price), regular_from: c.decision.mark.scraped_at },
     });
   }
+  const dropLists = writeDropLists(log.path, dropCandidates);
 
   for (const c of changes) {
-    const marks =
-      c.decision.kind === 'from_history' ? { regular_from_history: c.decision.mark } : { regular_missing: true };
     log.write({
       table: 'price_snapshots',
       id: c.row.id,
-      before: { list_price: num(c.row.list_price), offer_price_1: num(c.row.offer_price_1) },
-      after: { list_price: c.listPrice, offer_price_1: c.offerPrice1, raw_data: marks },
-      reason: c.decision.kind === 'missing' ? 'regular_missing' : c.decision.mark.reason,
+      before: c.redoOf
+        ? { list_price: c.redoOf.listPrice, offer_price_1: c.redoOf.offerPrice1, regular_from_snapshot: c.redoOf.snapshotId }
+        : { list_price: num(c.row.list_price), offer_price_1: num(c.row.offer_price_1) },
+      after: { list_price: c.listPrice, offer_price_1: c.offerPrice1, raw_data: marksOf(c.decision) },
+      reason: changeReason(c),
       context: {
         chain: c.chain,
         ean: c.ean,
@@ -366,13 +546,20 @@ async function main(): Promise<void> {
         db.from('price_snapshots').select('raw_data').eq('id', c.row.id).single(),
       );
       const raw = ((current as { raw_data: Record<string, unknown> | null }).raw_data ?? {}) as Record<string, unknown>;
-      if (raw.regular_from_history != null || raw.regular_missing === true || raw.regular_from_review != null) return;
-      const marks =
-        c.decision.kind === 'from_history' ? { regular_from_history: c.decision.mark } : { regular_missing: true };
+      if (raw.regular_from_review != null) return;
+      if (c.redoOf) {
+        // Only if the row still carries the flag this run decided again.
+        if (markSnapshotId(raw.regular_from_history) !== c.redoOf.snapshotId) return;
+      } else if (raw.regular_from_history != null || raw.regular_missing === true) {
+        return;
+      }
+      const { regular_from_history: _rfh, regular_missing: _rm, ...rest } = raw;
+      void _rfh;
+      void _rm;
       await withRetry(`update ${c.row.id}`, () =>
         db
           .from('price_snapshots')
-          .update({ list_price: c.listPrice, offer_price_1: c.offerPrice1, raw_data: { ...raw, ...marks } })
+          .update({ list_price: c.listPrice, offer_price_1: c.offerPrice1, raw_data: { ...rest, ...marksOf(c.decision) } })
           .eq('id', c.row.id),
       );
       applied++;
@@ -388,7 +575,14 @@ async function main(): Promise<void> {
 
   await log.close();
   console.log(
-    JSON.stringify({ changes: changes.length, dropCandidates: dropCandidates.length, applied, log: log.path, mode: apply ? 'apply' : 'dry-run' }),
+    JSON.stringify({
+      changes: changes.length,
+      dropCandidates: dropCandidates.length,
+      applied,
+      log: log.path,
+      dropLists,
+      mode: apply ? 'apply' : 'dry-run',
+    }),
   );
 }
 

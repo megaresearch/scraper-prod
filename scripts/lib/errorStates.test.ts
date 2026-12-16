@@ -12,7 +12,28 @@ import {
   pageWasRead,
   parseActions,
   parseDayBounds,
+  redatedMarkerAt,
 } from './errorStates.js';
+
+describe('redatedMarkerAt', () => {
+  const saturday = {
+    date: '2026-12-05',
+    start: '2026-12-05T00:00:00.000Z',
+    end: '2026-12-06T00:00:00.000Z',
+  };
+
+  it('leaves a marker that already sits in its run\'s day', () => {
+    expect(redatedMarkerAt('2026-12-05T22:10:00.000Z', saturday)).toBeNull();
+  });
+
+  it('moves a Monday mark of a Saturday run to the last instant of Saturday', () => {
+    expect(redatedMarkerAt('2026-12-07T13:30:00.000Z', saturday)).toBe('2026-12-05T23:59:59.999Z');
+  });
+
+  it('moves a mark dated before its run\'s day to the start of the day', () => {
+    expect(redatedMarkerAt('2026-12-04T23:00:00.000Z', saturday)).toBe('2026-12-05T00:00:00.000Z');
+  });
+});
 
 describe('isFalsePublishMarker (b)', () => {
   const marker = (status: string) => ({ status, source: 'publish_reconcile' });
@@ -65,9 +86,9 @@ describe('isFlagOverNetworkFailure (c)', () => {
 
 describe('arguments', () => {
   it('picks actions, all by default', () => {
-    expect([...parseActions(undefined)]).toEqual(['a', 'b', 'c', 'd']);
+    expect([...parseActions(undefined)]).toEqual(['a', 'b', 'c', 'd', 'e']);
     expect([...parseActions('c, A')].sort()).toEqual(['a', 'c']);
-    expect(() => parseActions('a,e')).toThrow(/e/);
+    expect(() => parseActions('a,f')).toThrow(/f/);
   });
 
   it('bounds UTC days, both inclusive', () => {

@@ -3,9 +3,25 @@
  * the error behind them doesn't support, and the script's arguments.
  */
 import { errorKind, isContentError } from '../../src/shared/errors.js';
+import type { UtcDay } from '../../src/shared/runFamily.js';
 
-export type FixAction = 'a' | 'b' | 'c' | 'd';
-export const FIX_ACTIONS: readonly FixAction[] = ['a', 'b', 'c', 'd'];
+export type FixAction = 'a' | 'b' | 'c' | 'd' | 'e';
+export const FIX_ACTIONS: readonly FixAction[] = ['a', 'b', 'c', 'd', 'e'];
+
+/**
+ * Where a marker written on another day than its run's belongs: the timestamp
+ * the flag endpoint now gives a late mark (the last instant of the run's day),
+ * or null when it already sits in that day.
+ */
+export function redatedMarkerAt(scrapedAt: string, runDay: UtcDay): string | null {
+  // Same clamp as markerTimestamp in src/shared/runFamily.ts, which this file
+  // can't import at runtime (it loads the database client).
+  const ms = Date.parse(scrapedAt);
+  const start = Date.parse(runDay.start);
+  const end = Date.parse(runDay.end);
+  if (ms >= start && ms < end) return null;
+  return ms < start ? runDay.start : new Date(end - 1).toISOString();
+}
 
 /**
  * Network failures and blocks: the load never reached the product page. An
@@ -80,7 +96,7 @@ export function parseActions(arg: string | undefined): Set<FixAction> {
   const out = new Set<FixAction>();
   for (const part of arg.split(',').map((p) => p.trim().toLowerCase()).filter(Boolean)) {
     if (!(FIX_ACTIONS as readonly string[]).includes(part)) {
-      throw new Error(`Acción desconocida: "${part}" (son a, b, c y d)`);
+      throw new Error(`Acción desconocida: "${part}" (son a, b, c, d y e)`);
     }
     out.add(part as FixAction);
   }

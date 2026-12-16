@@ -21,13 +21,20 @@
  *      so its gaps were accepted then: publishing again forces, and a gap the
  *      new logic still sees (a product fixed only by a recovery of another
  *      day) gets its marker on the day, with the new marker rules.
+ *   e  Marker dates: operator flags and publish markers written on another
+ *      day than their run's (a weekend run flagged on Monday) → moved to the
+ *      last instant of the run's day (its root's UTC day), as the flag
+ *      endpoint now dates them. Before, the client saw Saturday's
+ *      "No encontrado" on Monday, next to Monday's own, and nothing on
+ *      Saturday.
  *
  *   npx tsx --env-file=.env scripts/fix-error-states.ts [--apply]
- *     [--acciones=a,b,c,d] [--desde=AAAA-MM-DD] [--hasta=AAAA-MM-DD]
+ *     [--acciones=a,b,c,d,e] [--desde=AAAA-MM-DD] [--hasta=AAAA-MM-DD]
  *
  * Without --apply nothing is written. --desde / --hasta (UTC days, inclusive)
- * bound b and c by the row's day and d by the day of the run; a takes no
- * dates. b and c keep the old status in raw_data.status_before_fix.
+ * bound b, c and e by the row's day and d by the day of the run; a takes no
+ * dates. b and c keep the old status in raw_data.status_before_fix, and e the
+ * old date in raw_data.scraped_at_before_fix.
  *
  * Every row it changes goes to the change log, before and after
  * (correcciones/, gitignored: client data). The output only has counts.
@@ -47,7 +54,7 @@ import {
   reactivateMappings,
   type PricedRow,
 } from '../src/orchestrator/lifecycle.js';
-import { isWithinDay, loadRunFamily, resolveRootRun, type RunFamily } from '../src/shared/runFamily.js';
+import { isWithinDay, loadRunFamily, resolveRootRun, utcDayOf, type RunFamily, type UtcDay } from '../src/shared/runFamily.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
 import {
@@ -59,6 +66,7 @@ import {
   parseActions,
   parseDayBounds,
   PUBLISH_MARKER_STATUSES,
+  redatedMarkerAt,
   type DayBounds,
 } from './lib/errorStates.js';
 
@@ -447,6 +455,66 @@ async function actionRecoveries(): Promise<void> {
   print('d productos con precio (del día)', okMappings);
 }
 
+// =============================================================================
+// e. Markers dated on another day than their run's
+// =============================================================================
+
+const MARKER_SOURCES = ['operator_flag', 'publish_reconcile'] as const;
+const ANY_MARKER_STATUS = ['out_of_stock', 'not_found', 'delisted', 'no_price', 'scrape_failed'] as const;
+
+async function actionMarkerDates(): Promise<void> {
+  console.log('\n== e. Marcas fechadas en otro día que su corrida → el día de la corrida');
+  const rootDays = new Map<string, UtcDay | null>();
+  const dayOfRun = async (runId: string): Promise<UtcDay | null> => {
+    if (!rootDays.has(runId)) {
+      const root = await resolveRootRun(runId);
+      rootDays.set(runId, root ? utcDayOf(root.started_at) : null);
+    }
+    return rootDays.get(runId)!;
+  };
+
+  for (const source of MARKER_SOURCES) {
+    const rows = await loadMarkers(source, ANY_MARKER_STATUS);
+    const chains = await chainsOf(rows.map((r) => r.supermarket_product_id));
+    const moved: { row: MarkerSnapshot; to: string; day: string }[] = [];
+    for (const row of rows) {
+      if (!row.scrape_run_id) continue;
+      const day = await dayOfRun(row.scrape_run_id);
+      if (!day) continue;
+      const to = redatedMarkerAt(row.scraped_at, day);
+      if (to) moved.push({ row, to, day: day.date });
+    }
+    print(`e ${source}: marcas`, rows.length);
+    print(`e ${source}: en otro día`, moved.length);
+    print(`e ${source}: por estado`, countBy(moved, (m) => m.row.status));
+    print(`e ${source}: por cadena`, countBy(moved, (m) => chains.get(m.row.supermarket_product_id) ?? '?'));
+    for (const { row, to, day } of moved) {
+      const rawData = { ...(row.raw_data ?? {}), scraped_at_before_fix: row.scraped_at, fixed_by: SCRIPT };
+      changeLog.write({
+        table: 'price_snapshots',
+        id: row.id,
+        before: { scraped_at: row.scraped_at },
+        after: { scraped_at: to, raw_data: { scraped_at_before_fix: row.scraped_at, fixed_by: SCRIPT } },
+        reason: 'marker_dated_on_another_day',
+        context: {
+          supermarket_id: chains.get(row.supermarket_product_id) ?? null,
+          status: row.status,
+          run_day: day,
+          scrape_run_id: row.scrape_run_id,
+        },
+      });
+      if (!apply) continue;
+      await withRetry(`redate ${row.id}`, () =>
+        db
+          .from('price_snapshots')
+          .update({ scraped_at: to, raw_data: rawData })
+          .eq('id', row.id)
+          .eq('scraped_at', row.scraped_at),
+      );
+    }
+  }
+}
+
 async function main(): Promise<void> {
   console.log(`${apply ? 'APPLY' : 'prueba (sin --apply no se escribe nada)'} · acciones ${[...actions].join(',')}`);
   if (bounds.from || bounds.to) print('fechas (UTC)', { desde: bounds.from ?? null, hasta_excl: bounds.to ?? null });
@@ -454,6 +522,7 @@ async function main(): Promise<void> {
   if (actions.has('b')) await actionPublishMarkers();
   if (actions.has('c')) await actionOperatorFlags();
   if (actions.has('d')) await actionRecoveries();
+  if (actions.has('e')) await actionMarkerDates();
   await changeLog.close();
   console.log(`\nregistro de cambios: ${changeLog.path} (${changeLog.count} filas)`);
 }

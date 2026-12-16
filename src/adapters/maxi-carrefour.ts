@@ -44,10 +44,23 @@
  *   1. Walk the sessions already stored in `supermarkets.config`
  *      (`phpSessId` + `canaryEan`, then `maxiSessions[]`). Each cookie is one
  *      sucursal. The first numeric `data-price` wins.
- *   2. Every canary returns `private` → `auth_required`. Re-seed from a
- *      residential IP (`scripts/maxi-carrefour-login.ts`). Do not relogin here.
- *   3. A cookie is alive and this EAN is in none of the seeded sucursales →
- *      `product_not_found`. Add a sucursal (`--append`), don't rotate the cookie.
+ *   2. A session only counts as live when its canary EAN still shows a price.
+ *      A session without a canary can't be verified and doesn't count. No live
+ *      session → `auth_required`. Re-seed from a residential IP
+ *      (`scripts/maxi-carrefour-login.ts`). Do not relogin here.
+ *   3. Live sessions show the product with its price hidden (`private`, or no
+ *      cart button) → `price_missing`. The price hides when the product runs
+ *      out at that sucursal (see `data-limit` below); whether that should read
+ *      as out of stock on its own is pending a team decision.
+ *   4. Live sessions return an empty fragment → `product_not_found`: the EAN
+ *      is not in those sucursales' catalog. Add a sucursal (`--append`).
+ *
+ * Stock: the cart button's `data-limit` behaves like the units left. In the
+ * saved fragments (Oct-Dec 2026) it falls day by day, jumps on restock, never
+ * goes below 12 next to a price, and the price hides soon after it gets low.
+ * A shown price with `data-limit` 0 is out of stock. What `data-limit` says on
+ * a hidden price is unknown (no saved sample); the `price_missing` message
+ * carries it.
  *
  * Playwright relogin (`refreshCookie`) runs only when
  * `config.maxiCarrefourLogin.autoLogin === true` (default false).
@@ -249,6 +262,11 @@ function cleanSaleName(raw: string | undefined): string | undefined {
   return text;
 }
 
+/** The fragment before the related-product cards, which repeat the same classes. */
+function mainProductBlock(html: string): string {
+  return html.split(/Productos Relacionados|p_related_products/i)[0] ?? html;
+}
+
 /**
  * Regular (crossed-out) price and the offer badge for the main product.
  *
@@ -262,7 +280,7 @@ export function extractMaxiCarrefourOffer(
   html: string,
   sellingPrice: number,
 ): { listPrice?: number; saleName?: string } {
-  const main = html.split(/Productos Relacionados|p_related_products/i)[0] ?? html;
+  const main = mainProductBlock(html);
 
   let listPrice: number | undefined;
   const struck = main.match(
@@ -359,44 +377,47 @@ function extractProductInfo(html: string, externalId?: string): ProductInfo {
 // =============================================================================
 
 /**
- * Process-level cache for the canary probe result, so a batch of "private"
- * products in one scrape run doesn't re-probe the canary for each of them.
- * Keyed by cookie value so a cookie change invalidates it.
+ * Process-level cache for canary probes, so a batch of hidden products in one
+ * run doesn't re-probe each session's canary for every product. Keyed by
+ * cookie and canary, so a re-seeded cookie is probed again.
  */
-let canaryCache: { cookie: string; at: number; alive: boolean } | undefined;
+const canaryCache = new Map<string, { at: number; alive: boolean }>();
 const CANARY_TTL_MS = 60_000;
 
+/** Forget every canary probe. For tests. */
+export function clearMaxiCanaryCache(): void {
+  canaryCache.clear();
+}
+
 /**
- * Check whether the current cookie still unlocks prices, by re-probing a
- * "canary" EAN that was confirmed stocked at the pinned sucursal when the
- * cookie was seeded. Used to tell a dead cookie (→ auth_required, re-seed)
- * apart from a product that simply isn't carried at the pinned sucursal
- * (→ product_not_found). Result is cached briefly (see canaryCache).
+ * Check whether a cookie still unlocks prices, by re-probing a "canary" EAN
+ * that showed a price at the session's sucursal when the cookie was seeded.
+ * Tells a dead cookie apart from a product the sucursal doesn't sell. A
+ * canary with a hidden price or an empty fragment means the session can't be
+ * trusted. A failed load (network, timeout, 429, 5xx) is thrown as is: it is
+ * a load failure, not a dead session.
  */
 async function isCookieAlive(
   cookie: string,
   canaryEan: string,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  if (
-    canaryCache &&
-    canaryCache.cookie === cookie &&
-    Date.now() - canaryCache.at < CANARY_TTL_MS
-  ) {
-    return canaryCache.alive;
-  }
+  const key = `${cookie}|${canaryEan}`;
+  const cached = canaryCache.get(key);
+  if (cached && Date.now() - cached.at < CANARY_TTL_MS) return cached.alive;
   const url = `${BASE}/products?currentUrl=p/${encodeURIComponent(
     canaryEan,
   )}&method=getProductBasicData`;
-  let alive = false;
+  let alive: boolean;
   try {
     const html = await fetchMaxiCarrefourFragment(url, cookie, signal);
-    const price = readCartButtonAttr(html, 'data-price');
+    const price = readCartButtonAttr(mainProductBlock(html), 'data-price');
     alive = Boolean(price && price !== 'private' && price !== '');
-  } catch {
+  } catch (err) {
+    if (!(err instanceof ScrapeError) || err.type !== 'product_not_found') throw err;
     alive = false;
   }
-  canaryCache = { cookie, at: Date.now(), alive };
+  canaryCache.set(key, { at: Date.now(), alive });
   return alive;
 }
 
@@ -560,13 +581,21 @@ export const maxiCarrefourAdapter: SupermarketAdapter = {
       );
     }
 
-    let anyAlive = false;
+    // What the sessions whose canary still shows a price say about this EAN.
+    // A session we can't verify says nothing: a dead cookie hides every price.
+    let live = 0;
+    let liveHidden = 0;
+    const hiddenLimits: number[] = [];
+    let deadCanary = 0;
+    let noCanary = 0;
     for (let i = 0; i < sessions.length; i++) {
       const session = sessions[i]!;
       ctx.logger.debug(
         { url, sessionIndex: i, seller: session.seller, total: sessions.length },
         'fetching Maxi Carrefour fragment',
       );
+      let shown: 'hidden' | 'absent';
+      let dataLimit: number | undefined;
       try {
         const html = await fetchMaxiCarrefourFragment(url, session.phpSessId, ctx.signal);
         const parsed = parseMaxiCarrefourFragment(html, ctx, {
@@ -574,33 +603,46 @@ export const maxiCarrefourAdapter: SupermarketAdapter = {
           throwOnPrivate: false,
         });
         if (parsed.kind === 'ok') return parsed.result;
-        // kind:'private' → not available here; fall through to the canary check.
+        shown = 'hidden';
+        dataLimit = parsed.dataLimit;
       } catch (err) {
-        // An empty fragment (PHP emits nothing when the EAN is unknown at this
-        // sucursal) surfaces as product_not_found. That's a per-sucursal
-        // coverage gap, not a hard failure — try the next session. Any other
-        // error (network, rate-limit, 5xx, price parse) is real: rethrow.
+        // An empty fragment (PHP emits nothing when the EAN is not in this
+        // sucursal's catalog) surfaces as product_not_found. Try the next
+        // session. Any other error (network, rate-limit, 5xx, price parse) is
+        // real: rethrow.
         if (!(err instanceof ScrapeError) || err.type !== 'product_not_found') {
           throw err;
         }
+        shown = 'absent';
       }
 
-      // Not available at this sucursal. Use the session's canary to tell a
-      // dead cookie from a genuine not-stocked-here, so we know whether to
-      // keep this session in the "alive" tally (and whether to alert later).
-      if (session.canaryEan && session.canaryEan !== ctx.externalId) {
-        if (await isCookieAlive(session.phpSessId, session.canaryEan, ctx.signal)) {
-          anyAlive = true;
-        } else {
-          ctx.logger.warn(
-            { sessionIndex: i, seller: session.seller, canary: session.canaryEan },
-            'maxi-carrefour: a seeded session is dead (canary returns private)',
-          );
-        }
-      } else {
-        // No canary to verify — assume the session is usable so we don't
-        // false-alarm an auth error on a simple coverage gap.
-        anyAlive = true;
+      // No price here. Only a session whose canary still shows a price is
+      // evidence about this product; the canary itself is checked per session.
+      if (!session.canaryEan) {
+        noCanary++;
+        // The keepalive already warns about these every run; once is enough.
+        ctx.logger.debug(
+          { sessionIndex: i, seller: session.seller },
+          'maxi-carrefour: a seeded session has no canaryEan, so it cannot be verified and does not count',
+        );
+        continue;
+      }
+      // Scraping the canary itself: the request above was the canary check.
+      const alive =
+        session.canaryEan !== ctx.externalId &&
+        (await isCookieAlive(session.phpSessId, session.canaryEan, ctx.signal));
+      if (!alive) {
+        deadCanary++;
+        ctx.logger.warn(
+          { sessionIndex: i, seller: session.seller, canary: session.canaryEan },
+          'maxi-carrefour: a seeded session is dead (its canary shows no price)',
+        );
+        continue;
+      }
+      live++;
+      if (shown === 'hidden') {
+        liveHidden++;
+        if (dataLimit !== undefined) hiddenLimits.push(dataLimit);
       }
     }
 
@@ -624,23 +666,33 @@ export const maxiCarrefourAdapter: SupermarketAdapter = {
     }
 
     // Exhausted all seeded sessions without a price.
-    if (anyAlive) {
-      // At least one cookie is alive → the product just isn't stocked at any
-      // of the seeded sucursales. Normal coverage gap, not an auth failure.
+    if (live === 0) {
+      // No session could be verified → we can't tell anything about the
+      // product. Alert so the operator re-seeds.
       throw new ScrapeError(
-        'product_not_found',
-        `Maxi Carrefour: ean=${ctx.externalId} not stocked at any of the ` +
-          `${sessions.length} seeded sucursal(es). Seed an additional sucursal ` +
-          `that carries it: npx tsx --env-file=.env scripts/maxi-carrefour-login.ts ` +
-          `--edge --append --region="<REGION>" --seller=<ID> "--probe=${ctx.externalId}"`,
+        'auth_required',
+        `Maxi Carrefour: none of the ${sessions.length} seeded session(s) could be verified ` +
+          `(${deadCanary} with a canary that shows no price, ${noCanary} without canaryEan). ` +
+          `Re-seed locally: npx tsx --env-file=.env scripts/maxi-carrefour-login.ts --edge "--probe=<eans>"`,
       );
     }
-    // No session is alive → cookies expired. Alert so the operator re-seeds.
+    if (liveHidden > 0) {
+      // Listed, but no live sucursal shows its price: it hides when the
+      // product runs out there. Not "not found".
+      const limits = hiddenLimits.length > 0 ? ` (data-limit ${hiddenLimits.join(', ')})` : '';
+      throw new ScrapeError(
+        'price_missing',
+        `Maxi Carrefour: ean=${ctx.externalId} is listed but its price is hidden in ` +
+          `${liveHidden} of ${live} live session(s)${limits}; likely out of stock at those sucursales`,
+      );
+    }
+    // Every live session returned an empty fragment: not in their catalog.
     throw new ScrapeError(
-      'auth_required',
-      `Maxi Carrefour: all ${sessions.length} seeded session(s) are expired ` +
-        `(canaries return private). Re-seed locally: npx tsx --env-file=.env ` +
-        `scripts/maxi-carrefour-login.ts --edge "--probe=<eans>"`,
+      'product_not_found',
+      `Maxi Carrefour: ean=${ctx.externalId} is not in the catalog of any of the ${live} ` +
+        `live session(s). Seed an additional sucursal that carries it: npx tsx --env-file=.env ` +
+        `scripts/maxi-carrefour-login.ts --edge --append --region="<REGION>" --seller=<ID> ` +
+        `"--probe=${ctx.externalId}"`,
     );
   },
 };
@@ -660,16 +712,26 @@ export const maxiCarrefourAdapter: SupermarketAdapter = {
  */
 export type ParseOutcome =
   | { kind: 'ok'; result: ScrapeResult }
-  | { kind: 'private'; result?: undefined };
+  | { kind: 'private'; result?: undefined; dataLimit?: number };
+
+/** The cart button's `data-limit` (units left, see the file header), if readable. */
+function readDataLimit(html: string): number | undefined {
+  const raw = readCartButtonAttr(html, 'data-limit');
+  if (raw === undefined || !/^\s*-?\d+\s*$/.test(raw)) return undefined;
+  return Number(raw);
+}
 
 export function parseMaxiCarrefourFragment(
   html: string,
   ctx: Pick<ScrapeContext, 'externalId'>,
   opts: { hasSession: boolean; throwOnPrivate?: boolean },
 ): ParseOutcome {
-  const dataPrice = readCartButtonAttr(html, 'data-price');
+  // Only the main product's cart button: when it has none, the first one in
+  // the fragment belongs to a related product and its price is not ours.
+  const main = mainProductBlock(html);
+  const dataPrice = readCartButtonAttr(main, 'data-price');
   if (dataPrice === undefined) {
-    // No cart_button at all. Empirically this happens when the product isn't
+    // No cart_button for the main product. Empirically this happens when the product isn't
     // carried at the bound sucursal — the page renders without the cart block
     // rather than returning a clean "not found". Treat it the SAME as
     // data-price="private": not available at this sucursal, so the caller can
@@ -686,6 +748,7 @@ export function parseMaxiCarrefourFragment(
 
   // -- Price gating --------------------------------------------------------
   // `data-price="private"` means: catalog visible, price hidden until login.
+  const dataLimit = readDataLimit(main);
   if (dataPrice === 'private' || dataPrice === '') {
     if (opts.throwOnPrivate) {
       throw new ScrapeError(
@@ -695,7 +758,7 @@ export function parseMaxiCarrefourFragment(
           `or this product is sucursal-restricted. Investigate.`,
       );
     }
-    return { kind: 'private' };
+    return dataLimit !== undefined ? { kind: 'private', dataLimit } : { kind: 'private' };
   }
   const price = parseMaxiCarrefourPrice(dataPrice);
   if (!Number.isFinite(price) || price <= 0) {
@@ -718,16 +781,19 @@ export function parseMaxiCarrefourFragment(
   // metadata regardless of price gating, so we can keep one source of truth.
   const productInfo = extractProductInfo(html, ctx.externalId);
 
-  // Stock is not exposed on the product fragment for guests; we mark in-stock
-  // when the price shows up (Maxi Pedido hides "agotado" items behind a CTA).
+  // A shown price is in stock unless `data-limit` (units left) says 0. It has
+  // not been seen below 12 next to a price; the price hides instead.
   const result: ScrapeResult = {
     price,
-    inStock: true,
+    inStock: dataLimit === undefined || dataLimit > 0,
     currency: 'ARS',
     tierUsed: 'html',
     promotions,
     productInfo,
-    rawData: { html: html.length > 8000 ? html.slice(0, 8000) + '…' : html },
+    rawData: {
+      html: html.length > 8000 ? html.slice(0, 8000) + '…' : html,
+      ...(dataLimit !== undefined ? { dataLimit } : {}),
+    },
   };
   if (offer.listPrice !== undefined) result.listPrice = offer.listPrice;
   // hasSession is logged for forensics; nothing to gate on at this point.

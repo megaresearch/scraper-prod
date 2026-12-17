@@ -98,6 +98,9 @@ supermarket_products (
   metadata            jsonb       -- per-mapping config
   created_at          timestamptz
   UNIQUE (supermarket_id, external_id)
+  -- partial UNIQUE (supermarket_id, product_id) WHERE is_active and external_id
+  -- is not 'instore-%' / 'revista-%': one active web mapping per product and
+  -- chain. Ingest and discovery check first and warn (src/ingest/webMapping.ts)
 )
 
 -- The core data table — one row per product per scrape
@@ -117,6 +120,7 @@ price_snapshots (
   scrape_run_id               uuid FK
 )
 CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
+CREATE INDEX ON price_snapshots (scraped_at);  -- 045: day-bounded reads (price history)
 
 -- Price semantics (IMPORTANT):
 --   `price`      = the CURRENT SELLING price (already discounted when on sale).
@@ -144,6 +148,43 @@ CREATE INDEX ON price_snapshots (supermarket_product_id, scraped_at DESC);
 -- Precio_c_Oferta_1 = the sale price when marked down, and Descuento_Unitario =
 -- max(named-promo discount, markdown gap). Do NOT change `price` to mean the
 -- regular price — the regular/offer split is a view concern only.
+-- Migration 040 (decisions 1 and 3 of the December 2026 client report): when
+-- the source showed only the offer (a flyer's single price, or a web offer
+-- badge without the struck price in any chain, such as Maxi Carrefour's
+-- "Folleto Maxi" or Átomo's "En oferta") the writers put the chain's last
+-- regular of the past 30 days in list_price and flag
+-- raw_data.regular_from_history = {regular, snapshot_id, scraped_at, reason};
+-- with none, raw_data.regular_missing = true and the view leaves
+-- Precio_Regular NULL with the price in Precio_c_Oferta_1. With a struck
+-- price, Precio_c_Oferta_1 = LEAST(price, offer_price_1), so a multi-unit deal
+-- priced per unit can beat a small markdown. Rules: src/shared/regularPolicy.ts.
+-- In the flyer review the operator can overrule it per item (the flyer's price
+-- is the regular, or a regular typed by hand; approved_override.regular), and
+-- the row then carries raw_data.regular_from_review = {regular, reason}
+-- instead: src/revistas/pricing.ts, docs/REVISTA_REVIEW.md.
+-- Migration 041 (#3 of the same report): one row per product, chain, day and
+-- zone. A row is hidden when a visible row of the same product, chain and day
+-- beats it: a real in-store visit beats web and flyer rows (any zone, decision
+-- 4); a copied in-store row (instore-carry-forward) gives way to the web;
+-- otherwise, per zone, the best by (in-store, has a price, scraped_at, id),
+-- where an operator flag written later in the same run cancels that run's
+-- price. snapshot_day_counts (kept by triggers, counts only go up) limits the
+-- check to days with two or more snapshots, so the view stays fast when the
+-- API filters by date or by ID.
+-- Migration 042: at most one active web mapping per product and chain
+-- (uq_supermarket_products_one_active_web; in-store and flyer mappings not
+-- counted). Applied after the repeated mappings are cleaned up; it refuses to
+-- run while any remain. Writers warn instead (src/ingest/webMapping.ts).
+-- Migration 043 (#8, decision 5): the client views keep only the listing,
+-- the base listing of src/shared/taxonomy.ts plus catalog_extra_eans. The base
+-- listing is copied to catalog_base_eans, which the API syncs at startup
+-- (src/shared/catalogBaseSync.ts; more than 10 removals at once are held back)
+-- and scripts/sync-catalog-base-eans.ts checks by hand.
+-- Rollbacks of new migrations live in migrations/rollback/.
+-- raw_data.unparsed_offer = {kind, detail}: La Reina (kind 'la-reina-oferta-det')
+-- or La Genovesa ('la-genovesa-promo-type') showed an offer the adapter doesn't
+-- price yet (ScrapeResult.unparsedOffer). A mark for monitoring, never a price;
+-- see docs/CADENAS.md.
 
 -- Client Price List target prices (migration 012). The client sends a periodic
 -- xlsx ("Lista de Precios") with a target price (EDP) per EAN per commercial
@@ -227,6 +268,49 @@ alerts (
   last_seen_at    timestamptz
   evidence        jsonb      -- error counts, sample failing URLs/messages, job_execution ids
 )
+-- Monitoring alerts reuse this table: one per rule and chain, fingerprint
+-- "monitor:<rule>:<chain|all>", type data_quality (price_anomaly for the
+-- garbage-prices rule). See monitor_findings below.
+
+-- Monitoring (migration 044; docs/MONITOREO.md, src/monitor/). Data-quality
+-- rules over what the client receives: a pass when each run is finalized
+-- (after the incidents, before publishing, on client_base_preview), another
+-- on MONITOR_CRON before the 10:30 extraction (it sends the daily Telegram
+-- summary), and backfill passes by hand (scripts/monitor-backfill.ts). The
+-- rules are pure (src/monitor/rules.ts), their thresholds live in
+-- src/monitor/thresholds.ts, and each finding stores the rules version.
+-- Best-effort: a failed pass never blocks the run or publishing.
+monitor_passes (
+  id              uuid PK
+  day             date       -- the evaluated day
+  phase           text       -- "run" | "summary" | "backfill"
+  scrape_run_id   uuid FK    -- the run of a 'run' pass
+  rules_version   text
+  status          text       -- "running" | "ok" | "failed"
+  error           text
+  stats           jsonb      -- evaluated/skipped rules, found/opened/reopened/resolved
+  started_at, finished_at  timestamptz
+)
+monitor_findings (
+  id              uuid PK
+  rule_id         text       -- e.g. "card_in_promo1", "name_mismatch"
+  supermarket_id  text FK    -- NULL when not about one chain (labels, providers, the run)
+  product_id      uuid FK, ean text
+  subject_key     text       -- product id, 'chain', 'daily-run', 'provider:<id>'
+  subject_label   text
+  status          text       -- "open" | "dismissed" ("Está bien") | "resolved"
+  reason          text       -- why, in words (Spanish)
+  evidence        jsonb      -- the values that fired it, latest day
+  rules_version   text
+  first_day, last_day  date; days_count int  -- a repeat adds a day, no new notice
+  first_pass_id, last_pass_id uuid FK; last_run_id uuid FK
+  created_at, last_seen_at, resolved_at timestamptz; resolved_day date
+  dismissed_reason, dismissed_by text; dismissed_at timestamptz
+)
+-- One live finding per rule, chain and subject (unique index where
+-- resolved_at IS NULL). A pass that evaluates a rule and no longer finds one
+-- resolves it; found again within reopenWithinDays it reopens, dismissal
+-- included. Served by /v1/monitor/* (API.md, Monitoring).
 
 -- API access keys
 api_keys (
@@ -236,9 +320,11 @@ api_keys (
   is_active       bool
   rate_limit      int        -- requests per minute
   scopes          text[]     -- migration 009. NULL/empty = full access; else the
-                             -- key is restricted to matching route prefixes
-                             -- (e.g. {'in-store'} → only /v1/in-store/*). Used for
-                             -- the key embedded in the public in-store mobile app.
+                             -- key is restricted to what its scopes map to in
+                             -- SCOPE_PREFIXES: a route prefix ({'in-store'} → only
+                             -- /v1/in-store/*, {'promos'} → only /v1/promos/*) or
+                             -- one exact route ({'client-pricing'} → only
+                             -- GET /v1/data/pricing). See API.md "Scoped keys".
   created_at      timestamptz
   last_used_at    timestamptz
 )
@@ -1003,6 +1089,10 @@ TZ=America/Argentina/Buenos_Aires
 # Bank/card promotions (Phase 7 — see docs/BANK_PROMOS.md)
 PROMOS_ENABLED=false            # master switch (default off until live)
 PROMOS_CRON=0 5 * * 1           # weekly, Mondays 05:00 (TZ above)
+
+# Monitoring (docs/MONITOREO.md)
+MONITOR_ENABLED=true            # both passes and the daily summary
+MONITOR_CRON=0 10 * * *         # summary pass, before the 10:30 extraction (TZ above)
 ```
 
 All loaded and validated by `src/shared/env.ts` using zod. Process exits at startup if anything required is missing.

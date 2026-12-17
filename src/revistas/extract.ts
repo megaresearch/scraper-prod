@@ -1,5 +1,6 @@
 /**
- * Page image → structured products, via GPT-4 Vision (structured outputs).
+ * Page image → structured products, via the vision model (REVISTA_VISION_MODEL,
+ * structured outputs).
  */
 
 import OpenAI from 'openai';
@@ -43,7 +44,7 @@ function getClient(): OpenAI {
   return client;
 }
 
-/** Extract products from one page image (PNG/JPEG/WebP) using GPT-4 Vision. */
+/** Extract products from one page image (PNG/JPEG/WebP) using the vision model. */
 export async function extractProductsFromPage(
   image: Buffer,
   pageNumber: number,

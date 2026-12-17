@@ -20,9 +20,12 @@ import { db, fetchAllPages, PG_IN_CHUNK_SIZE } from '../../shared/db.js';
 import {
   addUtcDays,
   cadenaLabel,
+  cadenasForSupermarketFilter,
   clientBaseMonthWindows,
   instorePreviewRowId,
+  supermarketFilterValues,
   utcCalendarDate,
+  type ChainLabelSource,
 } from './clientBaseWindow.js';
 import { ApiError } from './apiError.js';
 import { suplenciaFor } from '../../shared/suplencias.js';
@@ -52,7 +55,11 @@ export const CLIENT_DATA_FLOOR_DATE = '2026-07-31';
 export interface ClientBaseFilters {
   from?: string | undefined;
   to?: string | undefined;
-  supermarket?: string | undefined;
+  /**
+   * Cadena labels to keep, from `resolveCadenaFilter` (the caller's
+   * `supermarket` list, chain ids already turned into labels). Undefined: every chain.
+   */
+  cadenas?: readonly string[] | undefined;
   canal?: string | undefined;
   ean?: string | undefined;
   /**
@@ -138,6 +145,21 @@ export function todayInBuenosAires(): string {
 }
 
 /**
+ * Cadena labels for the client's `supermarket` list (chain ids or Cadena
+ * labels, comma separated). Reads the chains once; call it once per request
+ * and pass the result as `ClientBaseFilters.cadenas`.
+ */
+export async function resolveCadenaFilter(
+  supermarket: string | undefined,
+): Promise<string[] | undefined> {
+  const values = supermarketFilterValues(supermarket);
+  if (values.length === 0) return undefined;
+  const { data, error } = await db.from('supermarkets').select('id, name, cadena_display_name');
+  if (error) throw error;
+  return cadenasForSupermarketFilter(values, (data ?? []) as ChainLabelSource[]);
+}
+
+/**
  * Fetch every client_base row matching the given filters, paging past
  * Supabase's 1000-row response cap so the full day/range is returned.
  */
@@ -159,22 +181,7 @@ export async function fetchAllClientBase(
       .order('Fecha_Relevamiento', { ascending: false })
       .order('ID', { ascending: false })
       .range(offset, offset + pageSize - 1);
-
-    // Hard client-data floor (hide everything on/before 2026-07-30).
-    query = query.gte('Fecha_Relevamiento', CLIENT_DATA_FLOOR_DATE);
-    if (filters.from) query = query.gte('Fecha_Relevamiento', filters.from);
-    if (filters.to) query = query.lte('Fecha_Relevamiento', filters.to);
-    if (filters.canal) query = query.eq('Canal', filters.canal);
-    if (filters.ean) query = query.eq('EAN', filters.ean);
-    if (filters.supermarket) {
-      const ids = filters.supermarket.split(',').map((s) => s.trim()).filter(Boolean);
-      const first = ids[0];
-      if (ids.length === 1 && first) {
-        query = query.eq('Cadena', first.toUpperCase());
-      } else if (ids.length > 1) {
-        query = query.in('Cadena', ids.map((id) => id.toUpperCase()));
-      }
-    }
+    query = restrictClientBase(query, filters);
 
     const { data, error } = await query;
     if (error) throw error;
@@ -226,8 +233,8 @@ interface Filterable {
 }
 
 /**
- * Apply the client-base filters (floor, dates, chain, channel, EAN).
- * Chain names are uppercased to match `GET /v1/data/pricing`.
+ * Apply the client-base filters: the hard floor (hides everything on/before
+ * 2026-07-30), dates, chain (resolved Cadena labels), channel, EAN.
  */
 function restrictClientBase<Q>(query: Q, filters: ClientBaseFilters): Q {
   let q = query as unknown as Filterable;
@@ -236,12 +243,10 @@ function restrictClientBase<Q>(query: Q, filters: ClientBaseFilters): Q {
   if (filters.to) q = q.lte('Fecha_Relevamiento', filters.to);
   if (filters.canal) q = q.eq('Canal', filters.canal);
   if (filters.ean) q = q.eq('EAN', filters.ean);
-  if (filters.supermarket) {
-    const ids = filters.supermarket.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
-    const first = ids[0];
-    if (ids.length === 1 && first) q = q.eq('Cadena', first);
-    else if (ids.length > 1) q = q.in('Cadena', ids);
-  }
+  const cadenas = filters.cadenas ?? [];
+  const first = cadenas[0];
+  if (cadenas.length === 1 && first) q = q.eq('Cadena', first);
+  else if (cadenas.length > 1) q = q.in('Cadena', cadenas);
   return q as unknown as Q;
 }
 
@@ -293,14 +298,15 @@ export async function loadPricingPage(args: {
   limit: number;
   from?: string | undefined;
   to?: string | undefined;
-  supermarket?: string | undefined;
+  /** From `resolveCadenaFilter`. */
+  cadenas?: readonly string[] | undefined;
   canal?: string | undefined;
   ean?: string | undefined;
 }): Promise<{ rows: Record<string, unknown>[]; total: number }> {
   const filters: ClientBaseFilters = {
     from: args.from,
     to: args.to,
-    supermarket: args.supermarket,
+    cadenas: args.cadenas,
     canal: args.canal,
     ean: args.ean,
   };
@@ -382,6 +388,8 @@ interface AyudinSnap {
   list_price: number | string | null;
   scrape_run_id: string | null;
   supermarket_product_id: string;
+  /** raw_data.regular_missing: the source showed only the offer (decision 3). */
+  regular_missing: unknown;
 }
 
 interface RefSortRow {
@@ -441,14 +449,12 @@ export async function loadAyudinPriceRef(
     .from('supermarkets')
     .select('id, name, cadena_display_name, canal, is_active');
   if (superErr) throw superErr;
-  const wantedChains = filters.supermarket
-    ? filters.supermarket.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
-    : null;
+  const wantedChains = filters.cadenas ? new Set(filters.cadenas) : null;
   const supers = new Map<string, { cadena: string }>();
   for (const s of supersRaw ?? []) {
     if (!s.is_active) continue;
     const cadena = cadenaLabel(s.name as string, s.cadena_display_name as string | null);
-    if (wantedChains && !wantedChains.includes(cadena)) continue;
+    if (wantedChains && !wantedChains.has(cadena)) continue;
     if (filters.canal && s.canal !== filters.canal) continue;
     supers.set(s.id as string, { cadena });
   }
@@ -463,7 +469,9 @@ export async function loadAyudinPriceRef(
     fetchAllPages<AyudinSnap>((from, to) => {
       let query = db
         .from('price_snapshots')
-        .select('id, scraped_at, price, list_price, scrape_run_id, supermarket_product_id')
+        .select(
+          'id, scraped_at, price, list_price, scrape_run_id, supermarket_product_id, regular_missing:raw_data->regular_missing',
+        )
         .in('supermarket_product_id', ids)
         .gte('scraped_at', fromIso)
         .neq('status', 'scrape_failed')
@@ -517,7 +525,9 @@ export async function loadAyudinPriceRef(
       fecha,
       ean,
       cadena: chain.cadena,
-      price: snap.list_price ?? snap.price,
+      // Same Precio_Regular as client_base (migration 040): empty when the
+      // source showed only the offer, so the index does not compare an offer.
+      price: snap.regular_missing === true ? null : (snap.list_price ?? snap.price),
     });
   }
 

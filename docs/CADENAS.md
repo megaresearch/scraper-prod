@@ -22,6 +22,19 @@ En PowerShell, si `npm run … --` se traga los flags: `npx tsx --env-file=.env 
 
 Orden cuando hay una alerta: `error_type` en `job_executions` → esta ficha → el archivo del adapter → `test:adapter`. La tabla de reintentos está en [COMO_FUNCIONA.md](./COMO_FUNCIONA.md).
 
+## Qué error devuelve cada cosa
+
+El tipo de error decide qué ve el cliente, así que cada adapter lo elige con este criterio (`CONTENT_ERROR_TYPES` del backend y `src/lib/scrape-errors.ts` del dashboard usan la misma lista):
+
+| Tipo | Cuándo | Qué pasa después |
+| --- | --- | --- |
+| `product_not_found` | El sitio dice que el producto no existe: 404, catálogo vacío en todas las zonas o sucursales, fuera del catálogo | Es lo único que quien opera puede marcar "No encontrado" |
+| `region_unavailable` | El producto existe, pero el sitio lo esconde donde miramos (redirige al inicio o a una categoría, solo otra zona lo lista) | Queda oculto, también con lifecycle `out_of_stock`: esconderlo no prueba que no haya stock. Quien opera lo puede marcar "Discontinuado", o forzar "Sin stock" si lo sabe |
+| `price_missing` | Está listado sin precio usable | Igual que el anterior |
+| Los demás | Red, bloqueo, captcha, página que no se pudo leer, error del sitio, un dato nuestro que falta (`unknown`) | Son fallas de carga: se reintentan o se recuperan, no se marcan |
+
+Una señal explícita de sin stock (`OutOfStock`, `IsAvailable: false`, "SIN STOCK") es `inStock: false`, no un error, aunque el precio venga en 0. Un `external_id` vacío o mal armado es `unknown`, no `product_not_found`.
+
 ## Proxy residencial
 
 Algunos sitios cortan la IP del datacenter de EC2. Esas cadenas salen por un proxy argentino **solo si** `AR_PROXY_URL` está seteada. Si no está, van directo (igual que antes de existir el proxy).
@@ -37,6 +50,17 @@ Mercado Libre no va por el proxy: usa la API oficial, que responde desde EC2.
 
 La Anónima, además, rota la IP de salida cuando un exit del proxy recibe 403 (`fetchLaAnonimaHtml`). El agent común es sticky; un solo exit bloqueado dejaba toda la cadena en 403.
 
+## El regular cuando la web muestra solo la oferta
+
+Decisión 3 del reporte del cliente de diciembre de 2026, en todas las cadenas web (`src/shared/regularPolicy.ts`). Al guardar, el worker (`src/worker/persist.ts`) mira si la página dice que el precio es solo la oferta:
+
+- **Un cartel de oferta:** la promoción de Promoción_1 es del producto (no de tarjeta ni de fidelidad) y no trae precio, porcentaje, monto ni una cantidad que se pueda calcular (`isOfferBadge`), y no hay precio tachado. Se reconoce por lo que trae, no por su texto: “En oferta” en Átomo, “Folleto Maxi”, “Ahorro al Máximo”, “Ofertón - Solo por hoy”, “Oferta por Bulto” y “Oportunidad Maxi” en Maxi Carrefour, “Promoción” en La Coope en casa. Un cartel nuevo no necesita código.
+- **La página del tachado sin leer:** el adaptador marca `raw_data.price_block = 'unread'` (hoy, Super Mami) y no hay promoción del producto. El adaptador lo declara con `marksUnreadPriceBlock: true`, y así `backfill-regular-history.ts` reconoce también las filas de antes de la marca: sin tachado y con el precio que era la oferta en la fila anterior, de hasta 3 días antes.
+
+Solo entonces busca el último regular de ese producto en la cadena, de los últimos 30 días y de cualquier mapeo activo. No cuentan como regular un precio bajo un cartel, el precio único de un folleto ni una fila con el regular ya inferido. Con un cartel, el regular conocido va a `list_price` si es más alto que el precio, con `raw_data.regular_from_history`; sin regular en 30 días, `raw_data.regular_missing = true` y la vista deja Precio_Regular vacío; si no es más alto, la fila queda como vino. Con la página sin leer, el regular conocido va a `list_price` si el precio está más de un 3 % debajo.
+
+Una baja sin ninguna de esas señales queda como vino, en cualquier cadena: puede ser una oferta o un precio nuevo. El monitoreo la marca (“Regular que baja sin oferta”) y hacia atrás solo se aplican las revisadas (`scripts/backfill-regular-history.ts --drops-file`).
+
 ## VTEX — la fábrica
 
 Carrefour, Vea, Jumbo, Disco, Día, Cordiez, Supertop, Comodín, Changomas, Josimar y El Abastecedor hablan el mismo idioma. La lógica está en `src/adapters/vtex.ts` (`createVtexAdapter`). El archivo de la cadena solo pasa id, host y, a veces, una excepción.
@@ -51,8 +75,10 @@ Decisiones que ya están en la fábrica y aplican a todas, salvo que la ficha di
 
 - **User-Agent de Chrome.** El WAF de Cencosud (Vea, Jumbo, Disco) responde 429 al UA de un bot, en el primer request. Si una cadena nueva hace lo mismo, el problema es el WAF, no el `rate_limit_ms`.
 - **`listPrice` basura.** A veces viene un número enorme (un “99% de descuento”). Se descarta si es más de 10 veces el precio de venta (`MAX_LIST_PRICE_RATIO`).
-- **Stock por zona.** Si el canal default vuelve sin precio o sin stock, se recorren los códigos postales de `src/adapters/zones.ts` (CABA 1414, GBA, La Plata, Córdoba, Rosario, Mendoza, Mar del Plata, Bahía Blanca, Tucumán, Neuquén). Se puede achicar por cadena con `supermarkets.config.geoRetry` / `config.zones`, sin deploy.
-- **Precio tachado vs promoción.** Tachado + precio más bajo van a `list_price` y `price`. Los `PromotionTeasers` (tarjeta, cuenta digital, "2do al 70%") son **solo texto**: nunca llenan precio de oferta ni descuento. La promo del producto va a `Promocion_1` y la tarjeta o la cuenta digital a `Promocion_2`, aunque el sitio liste la tarjeta primero. Si no hay promo de producto, las tarjetas ocupan los dos campos. Un `promotions: []` en un producto con descuento de góndola es lo esperado.
+- **Stock antes que precio.** Una oferta con `IsAvailable: false` o `AvailableQuantity: 0` es sin stock aunque el precio venga en 0. Antes daba `price_missing` y terminaba oculta.
+- **Zonas, solo para clasificar.** El precio sale siempre de la zona default: el cliente ve cada fila con la provincia y la zona de la cadena (`supermarkets.provincia` / `zona`), así que un precio de otra zona saldría con la zona equivocada. Si la zona default no lista el producto, se pregunta a los códigos postales de `src/adapters/zones.ts` (CABA 1414, GBA, La Plata, Córdoba, Rosario, Mendoza, Mar del Plata, Bahía Blanca, Tucumán, Neuquén) si la cadena lo vende en algún lado: con la primera que lo lista es `region_unavailable`; si ninguna, `product_not_found`. Una zona que no se pudo consultar no cuenta, y el mensaje de error dice qué contestó cada una. Se puede achicar por cadena con `supermarkets.config.geoRetry` / `config.zones`, sin deploy. Vea, Jumbo y Disco no barren (`geoFallback: false`): su pedido de regiones responde 500 (`ORD021.6`). El pedido de regiones va con User-Agent de Chrome; con el de bot, Carrefour responde 429 y el barrido nunca corría.
+- **Un `[]` se pregunta dos veces.** Antes de dar un producto por inexistente, el catálogo se vuelve a pedir una vez, a 1 s.
+- **Precio tachado vs promoción.** Tachado + precio más bajo van a `list_price` y `price`. Los `PromotionTeasers` (tarjeta, cuenta digital, "2do al 70%") son **solo texto**: nunca llenan precio de oferta ni descuento. Las columnas siguen la regla de `src/adapters/promoOrder.ts` (`clientPromoSlots`): las promos del producto ("primarias") van primero; una de tarjeta, cuenta digital, cuotas o de un programa de clientes como “Mi Crf” ("secundaria") va solo en `Promocion_2`, sin precio, y solo si no hay una segunda promo del producto. Si no hay promo de producto, `Promocion_1` queda vacío y la primera secundaria que liste el sitio va en `Promocion_2`. Un teaser con “Mi Crf” se guarda como `loyalty`. Un `promotions: []` en un producto con descuento de góndola es lo esperado.
 - **Cencosud es la excepción:** sus promos no están en el catálogo VTEX. Ver la sección de abajo.
 - **Carrefour** (`src/adapters/carrefour.ts`) es la copia anterior a la fábrica. Hace lo mismo y tiene sus tests. Las cadenas nuevas no se copian de ahí: usan `createVtexAdapter`.
 - **Slug renombrado.** El scrapeo del día busca por `productId`, así que un cambio de slug sigue devolviendo precio (y, en Cencosud, la promo) aunque la URL guardada al dar de alta el producto ya dé 404. Si `linkText` no coincide con esa URL, el worker la reemplaza por `https://<host>/<linkText>/p`.
@@ -83,7 +109,7 @@ Devuelve buckets `generic`, `jumbo_prime` y `sgc`, con una promo por SKU: `code`
 
 - “N%” de `generic` → precio de oferta = precio × (1 − `effectiveDiscount`), con descuento.
 - “Oferta” `fixed_price` → `value` es el precio de oferta.
-- Multi-unidad (“2do al”, “2x1”), con tarjeta (`providers`), por día (`days`) o de los buckets `jumbo_prime`/`sgc` → solo texto.
+- Multi-unidad (“2do al”, “2x1”), con tarjeta (`providers`), por día (`days`) o de los buckets `jumbo_prime`/`sgc` → solo texto. Las de tarjeta (`payment_method`) y las de los buckets de clientes (`loyalty`) son secundarias: van en `Promocion_2`, nunca en `Promocion_1`. El texto (“2do al 80% — vigente …”) no dice que es de clientes: lo dice el tipo.
 - Cada texto lleva la vigencia (“vigente 06/11 al 08/11”). Las promos fuera de fecha se descartan.
 
 El seller es el default que el theme tiene hardcodeado: Jumbo `jumboargentinaj5202martinez`, Disco `jumboargentinad061`, Vea `jumboargentinav700cordoba700`. **Un seller inválido no da error: devuelve buckets vacíos.** Si un día las tres cadenas quedan sin promos, lo primero es buscar `defaultSeller` en el bundle `gam-banners` del sitio. Si el endpoint falla, el scrape sigue sin promos, loguea un warning y deja el error en `raw_data.cencosudPromotions`.
@@ -129,7 +155,9 @@ Archivo: `src/adapters/coto.ts`. Host: `www.cotodigital.com.ar`.
 Oracle Commerce / Endeca. Cualquier URL de producto con `?format=json` devuelve el JSON que la página pinta. Hay que **sacar** query y hash al canonicalizar: los parámetros de tracking (`Dy`, `assemblerContentCollection`) rompen ese endpoint.
 
 - El id estable es el record de Endeca en `/_/R-<id>`. El slug es decorativo; `/_/R-<id>` alcanza.
-- El endpoint sirve una sola lista nacional (`priceList200`). El stock por sucursal se resuelve en el checkout, no acá. Por eso el geo-retry está apagado salvo que alguien setee `supermarkets.config.cotoZoneParam` (y `zones[].code`) con el query param real de sucursal.
+- El endpoint sirve una sola lista nacional (`priceList200`). Por eso el geo-retry está apagado salvo que alguien setee `supermarkets.config.cotoZoneParam` (y `zones[].code`) con el query param real de sucursal.
+- **Stock: `product.sDisp_200`, no el JSON-LD.** El JSON-LD dice `InStock` para todo. La página del sitio hace `stockDisp = "1004" === product.sDisp_200` y, si no, muestra "Producto no disponible por el momento". Con el campo presente, en stock es `1004`; `1001` es sin stock. Sin el campo, se usa el JSON-LD.
+- `cotodigital.com.ar` redirige con 301 a `www.coto.com.ar`; el `?format=json` sigue funcionando a través del redirect.
 - Búsqueda por EAN: el buscador `?Ntt=` no indexa el código. Se usa `Ntk=product.eanPrincipal&Ntt=<ean>&Nty=1&format=json`, y se exige que el record matchee ese EAN. Si no, un carrusel de recomendados se come el alta.
 - Descuentos con nombre (`dtoDescuentos`, medios de pago) van a `promotions`. El precio tachado es `list_price` / `price`. Hubo un backfill de columnas viejas: `scripts/backfill-coto-promos.ts`.
 
@@ -146,6 +174,10 @@ Diferencias que ya mordieron:
 - Sale por el proxy residencial (default de `AR_PROXY_SUPERMARKETS`). Sin proxy, desde EC2 la conexión se cae hasta el timeout (`fetch failed`).
 - **Cadena TLS incompleta (desde 2026-11-20).** El sitio sirve el certificado `*.supermami.com.ar` sin el intermedio *Sectigo Public Server Authentication CA DV R36*. El browser lo baja solo (AIA) y Node no, así que todo falla con `fetch failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE)`. El adapter agrega ese intermedio al CA (`src/shared/tlsIntermediates.ts`) tanto en el agente directo como en el `requestTls` del proxy. La verificación sigue completa: la cadena todavía tiene que llegar a la raíz de Sectigo del store de Node. Si Sectigo rota el intermedio y vuelve el error, bajar el nuevo de la URL "CA Issuers" del certificado (`openssl s_client -connect www.supermami.com.ar:443`) y agregarlo ahí. No usar `NODE_TLS_REJECT_UNAUTHORIZED`.
 - Un 503 en todo con la página "Estamos trabajando para mejorar tu experiencia" es mantenimiento del sitio, no un bug nuestro: esperar y reintentar los fallidos.
+- **Un 404 durante una caída no es "no existe".** Si hubo un 5xx en los últimos 30 minutos, un 404 o una landing vacía son `site_server_error` y se reintentan. Todos los 404 históricos se recuperaron así.
+- **`ProductDetailN` vacío** en una landing sana del propio registro (`/_/A-<externalId>` en `canonicalLink.recordState` o `contentPath`) es `product_not_found`; cualquier otra forma, `selector_failed`.
+- **Stock:** solo el texto exacto "Disponible" es en stock ("No disponible" no). Los valores reales son "Disponible" y "Agotado".
+- **El tachado está solo en la ficha.** El JSON trae el precio sin la línea “antes”. Si la ficha no se pudo leer, el adaptador marca `raw_data.price_block = 'unread'` y el worker toma un precio más de un 3 % debajo del último regular como oferta (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)).
 
 ## La Anónima (`la-anonima`)
 
@@ -159,7 +191,7 @@ Esta es la cadena con más condiciones de entorno. Si “falla todo La Anónima�
 2. **Sucursal primaria: 179 (Rada Tilly).** El catálogo online de súper lo cumplen sucursales de Patagonia/Sur, no CABA. Por eso el seed tiene `provincia: CHUBUT` y `zona: PATAGONIA`. Si la primaria no tiene el producto (redirect a home, sin precio, sin JSON-LD), se barren las demás de `SUCURSAL_FALLBACKS` (~28 sucursales que sí cumplen el súper, de ~180 físicas). El snapshot guarda cuál sucursal lo sirvió (`rawData.laAnonimaSucursal`).
 3. **Un código de sucursal física no alcanza.** Ejemplo medido: 9 de Julio = 260 hace redirect a la home. Solo entran sucursales que cumplen el súper online. La lista se regenera con `npm run laanonima:coverage` (read-only, desde una máquina que sí llega) y se pisa con env.
 4. **WAF.** Desde la IP de EC2, 403 a todo. Va por `AR_PROXY_URL`. Un exit residencial también recibe 403 de a ratos; el adapter abre hasta `MAX_PROXY_ROTATIONS` conexiones nuevas antes de darse por vencido. Esos 403 no se barren por sucursal: sería martillar la misma IP bloqueada.
-5. **El `art_<id>` cambia y el EAN no.** El PDP viejo redirige a la home desde todas las sucursales. Ahí el error es `product_not_found` y `npm run rediscover` (script `scripts/rediscover-products.ts`) vuelve a resolver el EAN y reescribe la fila.
+5. **Redirect a la home en todas las sucursales: artículo escondido, no inexistente.** Es `region_unavailable`. La tarjeta de la búsqueda por EAN lo sigue listando con precio, pero con `data-stock="-999"`, que no confirma que se pueda comprar. Desde septiembre, de 145 artículos que redirigieron, 127 volvieron con el mismo `art_<id>` y ninguno con otro, y nunca hubo un 404. Si el id cambiara, `npm run rediscover` (script `scripts/rediscover-products.ts`) vuelve a resolver el EAN: ya incluye `region_unavailable`. Al terminar el barrido de sucursales queda un solo error, en este orden: `product_not_found` (un 404), `region_unavailable`, `price_missing`, `selector_failed`.
 
 Env, leídas directo de `process.env` (no están en el schema de `env.ts`):
 
@@ -176,14 +208,16 @@ Archivo: `src/adapters/atomo.ts`. Host: `atomoconviene.com`. PrestaShop. Un GET 
 
 URL: `/atomo-ecommerce/<categoria>/<id>-<slug>---<EAN>.html`. El `external_id` es el id de PrestaShop. El EAN también está en la URL y en `gtin13`.
 
-- Un 302 a la home es `product_not_found`.
+- Un redirect a la home o a una página de categoría es `region_unavailable`: Átomo esconde así los productos agotados (de 14 mapeos que redirigieron a una categoría del 15/11 al 15/12, 13 volvieron a tener precio). Un 404 es `product_not_found`. Antes de cualquiera de los dos se busca el EAN.
+- Se siguen hasta 4 redirects mientras el id o el EAN coincidan con la URL original (las URLs viejas con `--EAN` pasaron a `---EAN`).
+- Si el JSON-LD no trae `availability`, se lee la del JSON `data-product` de PrestaShop.
 - Si el 301 es la misma ficha con el slug renombrado (mismo EAN), se sigue y se actualiza la URL guardada.
 - Si el 301 mantiene el id de PrestaShop pero cambia el código de barras, y ese código nuevo no es otro producto del catálogo (por ejemplo 1800 ml que pasa a 1760 ml), se sigue: el precio queda en el EAN que ya seguimos y se guarda la URL nueva.
 - Si el id pasó a otro EAN del catálogo, ese precio no se copia. Antes de marcar no encontrado se busca el EAN original; si sigue publicado bajo otro id, se scrapea esa ficha.
 - `brand.name` del theme viene literal como `"$shop.name"`. No se publica marca.
 - El precio a veces llega con punto de miles (`"2.276"` = 2276). Tomarlo como decimal guarda $2.28. El parser trata como miles a los grupos de exactamente 3 dígitos.
 - Desde EC2 la conexión TCP se rechaza (`fetch failed`). Va por el proxy (`atomo` está en el default).
-- Promos: el JSON `data-product` del theme trae `has_discount` y `regular_price_amount`. Con descuento real, el regular va a `list_price` y el precio del JSON-LD es la oferta. Muchas fichas dicen “¡En oferta!” (`product-on-sale` en el `<body>`) **sin** descuento (`has_discount:false`, sin tachado). Eso queda como texto “En oferta”.
+- Promos: el JSON `data-product` del theme trae `has_discount` y `regular_price_amount`. Con descuento real, el regular va a `list_price` y el precio del JSON-LD es la oferta. Muchas fichas dicen “¡En oferta!” (`product-on-sale` en el `<body>`) **sin** descuento (`has_discount:false`, sin tachado). Eso queda como texto “En oferta”, y es un cartel de oferta: el precio es la oferta y el regular sale del historial (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)). Un producto que está a $3.756 baja, por ejemplo, a $2.570 las semanas que tiene el cartel.
 
 Búsqueda: `?controller=search&s=<ean>`, y solo se acepta un resultado cuya URL termine en `---<EAN>.html`.
 
@@ -210,6 +244,8 @@ URL: `/producto/<slug>/<id>`. El id del final es el `external_id`. El slug es co
 El detalle **no** trae GTIN, así que un scrape no completa el EAN del maestro por sí solo. La búsqueda sí indexa el código: `POST /api/articulos/pagina_busqueda` con `termino` = EAN. Un EAN inventado vuelve con `cantidad_articulos: 0`, sin carrusel de recomendados, así que un resultado no vacío se toma como match exacto.
 
 El precio es el de la sucursal default. Un barrido por sucursal solo se prende si `supermarkets.config.lcecZoneParam` está seteado (igual que `cotoZoneParam` en Coto).
+
+En la historia hay filas con la promoción “Promoción” sin precio tachado ni precio propio (del 31/07 al 05/10 de 2026): son carteles de oferta y siguen la regla general (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)).
 
 ## Maxiconsumo (`maxiconsumo`)
 
@@ -241,6 +277,8 @@ La respuesta es un fragmento HTML. Nombre, marca, EAN y categoría están en `da
 
 Promos: los productos de folleto traen `data-saleName="Folleto Maxi"` en el `.cart_button`. Algunos además muestran el regular tachado (`.p_item_card_discounted_number_price <s>$ 3.829,00</s>` y `.p_item_card_discount_percentage`). En ese caso `data-price` **ya es** el precio de promo: el tachado va a `list_price` y `data-price` queda como oferta. Sin tachado, el folleto es solo texto. Se lee solo lo que está antes de “Productos Relacionados”, porque las tarjetas relacionadas traen sus propias cucardas. “Compra mínima: 3 unidades” no es una promo.
 
+**El regular cuando no hay tachado:** cualquier `data-saleName` sin tachado es un cartel de oferta y sigue la regla general (ver [El regular cuando la web muestra solo la oferta](#el-regular-cuando-la-web-muestra-solo-la-oferta)). “Oferta por Bulto” es el precio por unidad comprando el bulto (la ficha dice “Compra mínima: 12 unidades” y `data-unitType="package"`): por ejemplo, $1.299 contra un regular de $2.179, que vuelve cuando termina la oferta. Hasta diciembre de 2026, una baja de más del 10 % sin tachado ni cartel también se tomaba como oferta; ya no, porque muchas eran precios nuevos que duraron.
+
 ### Cómo se consigue el precio en producción
 
 Cada `PHPSESSID` está atado a **una** sucursal, y no todas tienen todos los productos. El scrape prueba, en orden, las sesiones sembradas en `supermarkets.config`:
@@ -248,11 +286,12 @@ Cada `PHPSESSID` está atado a **una** sucursal, y no todas tienen todos los pro
 - `phpSessId` + `canaryEan` (la primaria)
 - las extras de `maxiSessions` (otra sucursal cada una)
 
-La primera que devuelve un número gana. Si el EAN no está en esa sucursal (fragmento vacío o `private`) se prueba la siguiente. El canario distingue “cookie muerta” de “esta sucursal no lo trabaja”.
+La primera que devuelve un número gana, sea cual sea su canario. Si el EAN no está en esa sucursal (fragmento vacío o `private`) se prueba la siguiente. El canario distingue “cookie muerta” de “esta sucursal no lo trabaja”, y se comprueba sesión por sesión. El precio se lee solo del botón del producto principal, nunca de una tarjeta de "Productos Relacionados".
 
-- Ninguna cookie configurada, o todas las que tienen canario vuelven `private` → `auth_required`. Hay que volver a sembrar.
-- Alguna cookie vive y el EAN no está en ninguna sucursal sembrada → `product_not_found`. Hay que sumar la sucursal que sí lo tiene, no rotar la cookie.
-- Una sesión sin `canaryEan` se toma como viva, para no alarmar `auth_required` cuando el producto simplemente no está. El keepalive no puede comprobarla: hay que resembrar con un canario.
+- Ninguna sesión verificada (sin canario, o con el canario sin precio) → `auth_required`. Hay que volver a sembrar.
+- Alguna sesión verificada lo lista con el precio oculto (`private` o sin botón de carrito) → `price_missing`. Pasa cuando la sucursal se queda sin el producto: el `data-limit` del botón baja día a día y el precio se oculta poco después. Con precio visible y `data-limit` 0, es sin stock.
+- Ninguna sesión verificada lo tiene en el catálogo (fragmento vacío) → `product_not_found`. Hay que sumar la sucursal que sí lo tiene, no rotar la cookie.
+- Una sesión sin `canaryEan` puede dar precio, pero no cuenta para decidir el error. Hay que resembrarla con un canario de mucho stock: si el canario se agota, la sesión parece muerta.
 
 Playwright **no** corre en la corrida de EC2. reCAPTCHA Enterprise le pone nota baja a la IP del datacenter. El re-login automático existe (`refreshCookie`) y solo se dispara si `supermarkets.config.maxiCarrefourLogin.autoLogin === true`. El default es `false`.
 
@@ -287,7 +326,7 @@ Archivos: `src/adapters/mercadolibre.ts`, el navegador en `mercadolibre-browser.
   - El bloque `"item_id":…,"catalog_product_id":…,"seller_id":N` dice qué oferta muestra la página.
   - El JSON-LD `offers` trae precio, moneda y stock.
   - `"price":X,"original_price":Y` trae el tachado. Solo se toma si `X` es el precio del JSON-LD.
-- Si la publicación de Ecomodico ya no existe, ML ignora el `item_id` y muestra a otro vendedor. Por eso, si el `seller_id` mostrado no es Ecomodico, el resultado es `product_not_found`.
+- Si la publicación de Ecomodico ya no existe, ML ignora el `item_id` y muestra a otro vendedor. Por eso, si el `seller_id` mostrado no es Ecomodico, el resultado es `product_not_found`, con un mensaje que dice qué vendedor apareció. Si el `seller_id` no se puede leer, es `selector_failed` (la página cambió), no `product_not_found`. Un `external_id` vacío es `unknown`.
 - La metadata (marca, EAN) sigue saliendo de la API: `GET /products/<id>` funciona.
 - No hay descubrimiento por EAN (`searchByEan`). Sin el endpoint de ofertas no hay forma de confirmar que Ecomodico vende un producto de catálogo, así que el descubrimiento y el barrido semanal saltean esta cadena.
 
@@ -359,7 +398,13 @@ Archivo: `src/adapters/la-reina.ts`. Host: `www.lareinaonline.com.ar`. ASP clás
 
 Misma familia de páginas que La Gallega, con una diferencia: acá `Pr` es el código de barras; en La Gallega `Pr` es un id interno.
 
-Sin stock: la ficha sigue mostrando precio y agrega un `<div>SIN STOCK</div>` en rojo. Eso marca `inStock: false`. Antes el stock estaba fijo en `true` y esos productos salían con precio. Promos: a noviembre de 2026 no vimos ninguna marca de promo en las fichas, así que `promotions` queda vacío.
+Sin stock: la ficha sigue mostrando precio y agrega un `<div>SIN STOCK</div>` en rojo. Eso marca `inStock: false`. Antes el stock estaba fijo en `true` y esos productos salían con precio.
+
+Ofertas: la ficha no las trae. Tiene un lugar vacío (`<div id="AhOfertaDet<EAN>">`) que la página llena aparte con `ProductoOfertaDet.asp?Prod=<EAN>`. Ese servicio pide la sesión ASP que deja la ficha (`ASPSESSIONID…`): sin el cookie devuelve un `<script>` que manda a `login.asp`. A diciembre de 2026 devuelve `&nbsp;` en todos los productos, así que `promotions` queda vacío. Cada scrape, después de la ficha, consulta ese servicio con el cookie de la ficha:
+
+- `&nbsp;` o vacío: no hay oferta.
+- Cualquier otra cosa: no se convierte en precio. El resultado lleva `unparsedOffer` (`kind: 'la-reina-oferta-det'`, y en `detail` hasta 200 caracteres del texto), que el worker guarda en `price_snapshots.raw_data.unparsed_offer`, y el log un warning. Es la marca que lee el monitoreo. Con el primer caso real hay que sumar la lectura de la oferta.
+- Si la consulta falla o vuelve el redirect a `login.asp`: el precio se guarda igual, sin marca, con un warning en el log.
 
 ## La Gallega (`la-gallega`)
 
@@ -389,7 +434,11 @@ GET /DetalleProducto?ArticuloID=…&PromID=…&Tipo=…&ClienteID=…&PresID=…
 
 Nombre en `p.titulo`, EAN en `.textDescripcionDetalle`, precio en `.textPrecioUnitario` (formato `$ 5.150,00`). El `external_id` es la composición `<ArticuloID>_<Tipo>_<PresID>_<PromID>`.
 
-Promos: el sitio las marca con `PromID` distinto de 0. A noviembre de 2026 todos los mapeos y todo el listado de Limpieza tienen `PromID=0`, así que no hay promos para parsear. Ojo: `PromID` queda congelado en el `external_id` desde el alta. Si algún día aparecen promos, hay que releerlo del resolver en cada scrape, no del `external_id`.
+Promos: el sitio las marca con el `tipo` del resolver (1 y 2 llevan la marca "oferta", 3 la de "descuento"; 4 es un producto común) y un `promo` (el `PromID`) distinto de 0. A diciembre de 2026 todos los productos tienen `tipo` 4 y `promo` 0, así que `promotions` queda vacío. El `tipo` y el `PromID` del `external_id` quedan congelados desde el alta, así que cada scrape, después de la ficha, vuelve a preguntar al resolver con el EAN de la ficha (`.textDescripcionDetalle`):
+
+- `tipo` 4 (o cualquiera que no sea 1, 2 o 3): no hay oferta.
+- `tipo` 1, 2 o 3: no se convierte en precio. El resultado lleva `unparsedOffer` (`kind: 'la-genovesa-promo-type'`, `detail: 'tipo=<tipo> promo=<código>'`), que el worker guarda en `price_snapshots.raw_data.unparsed_offer`, y el log un warning. Es la marca que lee el monitoreo. Con el primer caso real hay que sumar la lectura de la oferta (y ver si la ficha hay que pedirla con el `PromID` y el `Tipo` nuevos).
+- Si la consulta falla, el resolver no encuentra el EAN o la ficha no trae EAN: el precio se guarda igual, sin marca, con un warning en el log.
 
 **Certificado TLS**: La Genovesa usa un cert DV de Sectigo a 1 año y lo dejan vencer. El 2026-11-01 venció y toda la cadena cayó con `CERT_HAS_EXPIRED` (`fetch failed`). No podemos renovar su cert, así que el adapter tolera un cert **con fechas inválidas** (`CERT_HAS_EXPIRED` / `CERT_NOT_YET_VALID`) sólo para este host: arranca con TLS estricto y, recién cuando choca con ese error, cae a un dispatcher `rejectUnauthorized:false` (undici `Agent`) y loguea un warning. Es por proceso y auto-reversible: cuando renueven el cert y reinicie el proceso, vuelve solo a verificación completa. Nunca toca TLS global ni tolera errores de hostname/CA (eso sería MITM, no un vencimiento). Si vuelve a aparecer `CERT_HAS_EXPIRED` en los logs, es que no renovaron — es cosa de ellos, no del scraper.
 

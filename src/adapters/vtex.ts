@@ -33,7 +33,7 @@ import type {
 } from './types.js';
 import { vtexSearchByEan } from './vtex-search.js';
 import { runWithGeoFallback } from './geo-retry.js';
-import { resolveRegionId, withRegion } from './vtex-region.js';
+import { BROWSER_USER_AGENT, lookupRegion, regionLookupError, withRegion } from './vtex-region.js';
 import { pickStoreOffer } from './vtex-sellers.js';
 import { loadCencosudPromotions } from './cencosud-promotions.js';
 import { vtexTeaserPromotion } from './promoOrder.js';
@@ -53,8 +53,14 @@ const REQUEST_TIMEOUT_MS = 15_000;
  * cleanly, so the factory defaults to it. Per-store overrides via
  * `VtexAdapterOptions.userAgent` if a chain needs something different.
  */
-const DEFAULT_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+const DEFAULT_USER_AGENT = BROWSER_USER_AGENT;
+
+/**
+ * Pause before asking the catalog again after an empty answer. VTEX's search
+ * can answer `[]` for a product that exists; one more request is cheap next
+ * to reporting it missing for the day.
+ */
+export const EMPTY_CATALOG_RETRY_DELAY_MS = 1_000;
 
 // =============================================================================
 // VTEX response shapes
@@ -298,11 +304,62 @@ function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
   for (const teaser of offer.PromotionTeasers ?? []) {
     if (!teaser?.Name) continue;
 
-    // Text only. Flattening puts the product promo in slot 1 and the card in slot 2.
+    // Text only. Flattening puts product promos first and a card or loyalty
+    // promo only in slot 2 (clientPromoSlots).
     const promo = vtexTeaserPromotion(teaser.Name, teaser.Conditions?.MinimumQuantity);
     out.push({ ...promo, raw: teaser });
   }
   return out;
+}
+
+// =============================================================================
+// Stock and empty answers
+// =============================================================================
+
+/**
+ * True when VTEX says it won't sell this offer: `IsAvailable` false or
+ * `AvailableQuantity` 0. Such offers often come with `Price` 0 (Carrefour's
+ * 2 l lavandina, productId 219731, checked live 2026-12-16: Price 0,
+ * ListPrice 0, IsAvailable false, AvailableQuantity 0), so the stock is read
+ * before the price: they are out of stock, not price-less.
+ */
+export function isVtexOfferUnavailable(offer: {
+  IsAvailable?: boolean;
+  AvailableQuantity?: number;
+}): boolean {
+  return offer.IsAvailable === false || offer.AvailableQuantity === 0;
+}
+
+/** Await `ms`, resolving early (not throwing) if `signal` aborts. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+/**
+ * Run a catalog request and, when it answers an empty list, run it once more
+ * after a short pause. Only the default request goes through here: the zone
+ * and sales-channel sweeps already ask again in other ways.
+ */
+export async function fetchCatalogRetryingEmpty<T>(
+  fetchOnce: () => Promise<T[]>,
+  log: { debug: (obj: object, msg: string) => void },
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const body = await fetchOnce();
+  if (!Array.isArray(body) || body.length > 0) return body;
+  log.debug({ delayMs: EMPTY_CATALOG_RETRY_DELAY_MS }, 'VTEX catalog answered [], asking once more');
+  await pause(EMPTY_CATALOG_RETRY_DELAY_MS, signal);
+  return fetchOnce();
 }
 
 // =============================================================================
@@ -383,19 +440,25 @@ export function parseVtexResponse(
     );
   }
 
-  // -- Price ---------------------------------------------------------------
-  const price = offer.Price ?? offer.PriceWithoutDiscount;
-  if (price === undefined || !Number.isFinite(price) || price <= 0) {
-    throw new ScrapeError(
-      'price_missing',
-      `${storeName} offer has no usable price (productId=${ctx.externalId})`,
-    );
-  }
-
   // -- Stock ---------------------------------------------------------------
   // VTEX exposes both an availability flag and a numeric quantity. Treat
   // either being unavailable/zero as out of stock.
   const inStock = offer.IsAvailable === true && (offer.AvailableQuantity ?? 1) > 0;
+
+  // -- Price ---------------------------------------------------------------
+  // Stock first: an offer VTEX marks unavailable is out of stock even when its
+  // price is 0 or missing. Only a sellable offer without a price is price_missing.
+  const offeredPrice = offer.Price ?? offer.PriceWithoutDiscount;
+  if (offeredPrice === undefined || !Number.isFinite(offeredPrice) || offeredPrice <= 0) {
+    if (!isVtexOfferUnavailable(offer)) {
+      throw new ScrapeError(
+        'price_missing',
+        `${storeName} offer has no usable price (productId=${ctx.externalId})`,
+      );
+    }
+    return outOfStockWithoutPrice(product, item);
+  }
+  const price = offeredPrice;
 
   // -- List (crossed-out) price -------------------------------------------
   // VTEX returns ListPrice == Price when there's no discount; only emit it
@@ -451,6 +514,23 @@ export function parseVtexResponse(
   if (unitPricePer) result.unitPricePer = unitPricePer;
 
   return result;
+}
+
+/**
+ * An out-of-stock result for an offer that has no price. `price` is 0 only to
+ * fill the field: persist.ts stores every out-of-stock result without a price,
+ * list price, unit price or promotions.
+ */
+function outOfStockWithoutPrice(product: VtexProduct, item: VtexItem): ScrapeResult {
+  return {
+    price: 0,
+    inStock: false,
+    currency: 'ARS',
+    tierUsed: 'api',
+    promotions: [],
+    productInfo: extractVtexProductInfo(product, item),
+    rawData: { product },
+  };
 }
 
 // =============================================================================
@@ -512,6 +592,13 @@ export interface VtexAdapterOptions {
   cencosudPromotions?: {
     seller: string;
   };
+  /**
+   * Sweep postal-code zones when the default catalog has no in-stock offer
+   * (see geo-retry.ts). Default true. Off for Cencosud (Vea, Jumbo, Disco):
+   * their regions endpoint answers 500 (ORD021.6) to any client, so the sweep
+   * could never check a zone.
+   */
+  geoFallback?: boolean;
 }
 
 /**
@@ -593,29 +680,31 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
    *
    * - `zone === null`: the default catalog request.
    * - `zone` provided: resolve that zone's postal code to a VTEX `regionId` and
-   *   append it so the catalog returns sellers serving that region. If no region
-   *   serves the CP, throw `product_not_found` so the fallback loop moves on.
+   *   append it so the catalog returns sellers serving that region. Without a
+   *   regionId the zone can't be checked: throw a load failure, never
+   *   `product_not_found` (see regionLookupError).
    */
   async function scrapeZone(ctx: ScrapeContext, zone: Zone | null): Promise<ScrapeResult> {
     let url = `${base}/api/catalog_system/pub/products/search?fq=productId:${encodeURIComponent(
       ctx.externalId,
     )}`;
-    let context = 'catalog lookup';
 
     if (zone) {
-      const regionId = await resolveRegionId(base, zone.postalCode, ctx.signal, userAgent);
-      if (!regionId) {
-        throw new ScrapeError(
-          'product_not_found',
-          `${opts.name}: no VTEX region for zone ${zone.id} (CP ${zone.postalCode})`,
-        );
-      }
-      url = withRegion(url, regionId);
-      context = `catalog lookup [${zone.id}]`;
+      const region = await lookupRegion(base, zone.postalCode, ctx.signal, userAgent);
+      if (region.regionId === null) throw regionLookupError(opts.name, zone, region);
+      url = withRegion(url, region.regionId);
+      const context = `catalog lookup [${zone.id}]`;
+      ctx.logger.debug({ url, zone: zone.id }, `fetching ${opts.name} catalog`);
+      const body = await fetchVtex<VtexProduct[]>(url, ctx.signal, opts.name, context, userAgent);
+      return parseVtexResponse(body, ctx, opts.name);
     }
 
-    ctx.logger.debug({ url, zone: zone?.id ?? 'default' }, `fetching ${opts.name} catalog`);
-    const body = await fetchVtex<VtexProduct[]>(url, ctx.signal, opts.name, context, userAgent);
+    ctx.logger.debug({ url, zone: 'default' }, `fetching ${opts.name} catalog`);
+    const body = await fetchCatalogRetryingEmpty(
+      () => fetchVtex<VtexProduct[]>(url, ctx.signal, opts.name, 'catalog lookup', userAgent),
+      ctx.logger,
+      ctx.signal,
+    );
     return parseVtexResponse(body, ctx, opts.name);
   }
 
@@ -652,11 +741,17 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
    * fall back to an out-of-stock result (keeping the default's, for price
    * continuity) when no channel has any. Mirrors the geo-fallback policy in
    * geo-retry.ts. The last recoverable error propagates if nothing parsed.
+   *
+   * When the default channel found nothing and no channel listed the product,
+   * the default channel is asked once more before calling it missing: VTEX can
+   * answer `[]` for a product that exists. Asking at the end, not right away,
+   * spares the extra request for products a fallback channel carries.
    */
   async function scrapeWithSalesChannelSweep(ctx: ScrapeContext): Promise<ScrapeResult> {
     const channels: Array<number | null> = [null, ...(opts.salesChannels ?? [])];
     let fallbackResult: ScrapeResult | undefined; // parsed but out of stock
     let lastError: unknown;
+    let defaultNotFound = false;
     for (let i = 0; i < channels.length; i++) {
       const sc = channels[i] ?? null;
       try {
@@ -674,14 +769,19 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
       } catch (err) {
         if (err instanceof ScrapeError && isChannelRecoverable(err.type)) {
           lastError = err;
+          if (sc === null && err.type === 'product_not_found') defaultNotFound = true;
           continue;
         }
         throw err; // transport / WAF / 5xx — don't sweep
       }
     }
-    // No channel had stock: return an out-of-stock result if any channel had a
-    // price (price continuity), else propagate the last recoverable error.
+    // No channel had stock: return an out-of-stock result if any channel listed
+    // it, else propagate the last recoverable error.
     if (fallbackResult) return fallbackResult;
+    if (defaultNotFound && lastError instanceof ScrapeError && lastError.type === 'product_not_found') {
+      ctx.logger.debug('no sales channel listed the product, asking the default channel once more');
+      return scrapeSalesChannel(ctx, null);
+    }
     throw lastError;
   }
 
@@ -699,7 +799,11 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
     const url = `${base}/api/catalog_system/pub/products/search?fq=productId:${encodeURIComponent(
       ctx.externalId,
     )}`;
-    const body = await fetchVtex<VtexProduct[]>(url, ctx.signal, opts.name, 'catalog lookup', userAgent);
+    const body = await fetchCatalogRetryingEmpty(
+      () => fetchVtex<VtexProduct[]>(url, ctx.signal, opts.name, 'catalog lookup', userAgent),
+      ctx.logger,
+      ctx.signal,
+    );
 
     // Default delivery seller. If it's in stock we're done; if it merely has a
     // price (out of stock) we keep it as a last-resort fallback below.
@@ -752,8 +856,8 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
       return result;
     }
 
-    // No branch carries it either → keep the delivery OOS price if we had one,
-    // otherwise report it genuinely missing everywhere.
+    // No branch carries it either → keep the delivery out-of-stock result if we
+    // had one, otherwise report it genuinely missing everywhere.
     if (deliveryResult) return deliveryResult;
     throw new ScrapeError(
       'price_missing',
@@ -773,6 +877,7 @@ export function createVtexAdapter(opts: VtexAdapterOptions): SupermarketAdapter 
     if (opts.salesChannels?.length) {
       return scrapeWithSalesChannelSweep(ctx);
     }
+    if (opts.geoFallback === false) return scrapeZone(ctx, null);
     // Otherwise VTEX regionalizes availability/price by postal code: try the
     // default sales channel first; if the product is missing / price-less /
     // out of stock there, runWithGeoFallback re-scrapes from other AR zones

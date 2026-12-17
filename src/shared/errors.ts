@@ -21,6 +21,57 @@ export type ErrorType =
   | 'unknown';
 
 /**
+ * Content errors: the page was read and says something about the product
+ * itself (it doesn't exist, no zone has it, no price is shown). Only these
+ * may turn into a status the client sees (not found, a mapping's lifecycle).
+ *
+ * Every other type, or no type at all, is a LOAD failure: the network, a
+ * block or captcha, a site error, a page we couldn't read. It says nothing
+ * about the product, so it never reaches the client as a status.
+ */
+export const CONTENT_ERROR_TYPES = [
+  'product_not_found',
+  'region_unavailable',
+  'price_missing',
+] as const satisfies readonly ErrorType[];
+export type ContentErrorType = (typeof CONTENT_ERROR_TYPES)[number];
+
+/** `content`: the error describes the product. `load`: it describes our load. */
+export type ErrorKind = 'content' | 'load';
+
+const CONTENT_ERROR_SET: ReadonlySet<string> = new Set(CONTENT_ERROR_TYPES);
+
+/** Whether an error type (a plain string, as stored) is a content error. */
+export function isContentError(type: string | null | undefined): type is ContentErrorType {
+  return type != null && CONTENT_ERROR_SET.has(type);
+}
+
+/**
+ * Content errors of a product the chain hides without taking it down: the
+ * page sends to the home or a category, only another zone lists it, or it is
+ * listed without a usable price. It is not "Sin stock" until it is confirmed
+ * that hiding is how the chain shows it is out of stock: decided 16/12/2026,
+ * the client gets no row that day. Only an operator who knows the product's
+ * state can mark it ("Discontinuado", or forcing "Sin stock").
+ */
+export const HIDDEN_PRODUCT_ERROR_TYPES = [
+  'region_unavailable',
+  'price_missing',
+] as const satisfies readonly ContentErrorType[];
+
+const HIDDEN_PRODUCT_ERROR_SET: ReadonlySet<string> = new Set(HIDDEN_PRODUCT_ERROR_TYPES);
+
+/** Whether an error type means the chain hides the product (see HIDDEN_PRODUCT_ERROR_TYPES). */
+export function isHiddenProductError(type: string | null | undefined): boolean {
+  return type != null && HIDDEN_PRODUCT_ERROR_SET.has(type);
+}
+
+/** The kind of an error type: content errors, and load failures (the rest, or none). */
+export function errorKind(type: string | null | undefined): ErrorKind {
+  return isContentError(type) ? 'content' : 'load';
+}
+
+/**
  * Base class. Adapters throw subclasses of this. The worker reads `.type`
  * to decide retry behavior and what alert to create.
  */

@@ -15,8 +15,11 @@
 import { db, fetchAllPages, fetchInChunks } from '../src/shared/db.js';
 import { extractMaxiCarrefourOffer } from '../src/adapters/maxi-carrefour.js';
 import { lookupTaxonomy } from '../src/shared/taxonomy.js';
+import { openChangeLog } from './lib/changeLog.js';
 
 const apply = process.argv.includes('--apply');
+// Every row this script changes, before and after (correcciones/, gitignored).
+const changeLog = openChangeLog('apply-client-report-fixes', { apply });
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -101,6 +104,14 @@ async function backfillMaxi(): Promise<void> {
         byBadge.set(offer.saleName, (byBadge.get(offer.saleName) ?? 0) + 1);
       }
       if (patch.list_price != null) listFilled++;
+      changeLog.write({
+        table: 'price_snapshots',
+        id: row.id,
+        before: { promotion_1: row.promotion_1, list_price: row.list_price },
+        after: patch,
+        reason: 'maxi_carrefour_offer_from_html',
+        context: { supermarket_product_id: map.id, price: row.price },
+      });
       if (samples.length < 8) {
         samples.push(`#${row.id} ${JSON.stringify(patch)}`);
       }
@@ -167,6 +178,14 @@ async function fixMakroGel(): Promise<void> {
       },
     };
     console.log('MAKRO patch', row.id, JSON.stringify(patch));
+    if (row.list_price != null && Number(row.list_price) === 7406 && Number(row.offer_price_1) === 5999) continue;
+    changeLog.write({
+      table: 'price_snapshots',
+      id: row.id,
+      before: { list_price: row.list_price, offer_price_1: row.offer_price_1 },
+      after: { list_price: patch.list_price, offer_price_1: patch.offer_price_1 },
+      reason: 'makro_gel_flyer_review',
+    });
     if (apply) {
       const { error } = await db.from('price_snapshots').update(patch).eq('id', row.id);
       if (error) throw error;
@@ -176,6 +195,18 @@ async function fixMakroGel(): Promise<void> {
 
 async function fixLimpialin(): Promise<void> {
   console.log('LIMPIALIN format 700 -> 1L');
+  const before = await db.from('products').select('id, format').eq('ean', '7798238110327').maybeSingle();
+  if (before.error) throw before.error;
+  if (before.data && before.data.format !== '1L') {
+    changeLog.write({
+      table: 'products',
+      id: before.data.id as string,
+      before: { format: before.data.format },
+      after: { format: '1L' },
+      reason: 'limpialin_format',
+      context: { ean: '7798238110327' },
+    });
+  }
   if (!apply) return;
   const extra = await db.from('catalog_extra_eans').update({ format: '1L' }).eq('ean', '7798238110327');
   if (extra.error) throw extra.error;
@@ -241,6 +272,22 @@ async function homologateCatalog(): Promise<void> {
       }
       samples.push(`${product.ean} ${diffs.join(' | ')}`);
     }
+    changeLog.write({
+      table: 'products',
+      id: product.id,
+      before: {
+        brand: product.brand,
+        category: product.category,
+        subcategory: product.subcategory,
+        manufacturer: product.manufacturer,
+        format: product.format,
+        variety: product.variety,
+        description_forms: product.description_forms,
+      },
+      after: next,
+      reason: 'catalog_homologation',
+      context: { ean: product.ean },
+    });
     if (apply) {
       const { error } = await db.from('products').update(next).eq('id', product.id);
       if (error) throw error;
@@ -299,6 +346,8 @@ async function main(): Promise<void> {
   await fixLimpialin();
   await homologateCatalog();
   await listDuplicateMappings();
+  await changeLog.close();
+  console.log(`change log: ${changeLog.path} (${changeLog.count} rows)`);
 }
 
 main().catch((err) => {

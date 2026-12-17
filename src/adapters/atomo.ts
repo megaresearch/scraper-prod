@@ -12,13 +12,22 @@
  *
  * Caveats:
  *   - A 301/302 to the same EAN is a slug rename: we follow it and the worker
- *     stores the new URL (`canonicalUrl`).
+ *     stores the new URL (`canonicalUrl`). Renames chain (an old `--<EAN>` URL
+ *     301s to the `---<EAN>` one, which may 301 again), so we keep following
+ *     while each hop is still our product, up to MAX_REDIRECT_HOPS.
  *   - A 301/302 that keeps the PrestaShop id but changes the barcode is a
  *     relabel (new pack size / new EAN that is NOT another catalog product).
  *     We follow that too, and the price stays on the catalog EAN we already track.
  *   - A 301/302 onto a different catalog EAN means the id was reused for
  *     another SKU. We do not take that price. We search the original EAN
  *     first; only a miss is `product_not_found`.
+ *   - A 301/302 to a category page (or the shop's home) is how PrestaShop
+ *     serves a product the shop took off sale, and Átomo does it with the ones
+ *     out of stock: from mid November to mid December, 13 of the 14 mappings
+ *     that redirected to a category had a price again within weeks. That is
+ *     `region_unavailable` (it exists, it is not offered), after searching the
+ *     EAN in case it moved.
+ *     A 404 is still `product_not_found`.
  *   - The JSON-LD `brand.name` is broken in their theme (renders the literal
  *     "$shop.name"), so we ignore it and don't surface a brand for now.
  *   - Átomo's edge refuses connections from the EC2 datacenter IP (undici
@@ -237,6 +246,24 @@ export function classifyAtomoRedirect(args: {
   return 'reject';
 }
 
+/**
+ * True for a category listing (`/atomo-ecommerce/<id>-<slug>`) or the shop's
+ * home: where PrestaShop sends a product taken off sale. Product pages have a
+ * category segment and end in `.html`.
+ */
+export function isAtomoListingUrl(url: string): boolean {
+  let segments: string[];
+  try {
+    segments = new URL(url).pathname.split('/').filter(Boolean);
+  } catch {
+    return false;
+  }
+  if (segments.length === 0) return true;
+  if (segments[0] !== 'atomo-ecommerce') return false;
+  if (segments.length === 1) return true;
+  return segments.length === 2 && /^\d+-[a-z0-9-]+$/i.test(segments[1]!);
+}
+
 /** True when `ean` is a different official catalog SKU than the one we are scraping. */
 function isOtherCatalogProduct(ean: string, expectedEan: string | null): boolean {
   if (!expectedEan || ean === expectedEan) return false;
@@ -249,11 +276,16 @@ interface AtomoPage {
   finalUrl: string;
 }
 
+/** Redirects followed from a stored URL before giving up (renames chain). */
+const MAX_REDIRECT_HOPS = 4;
+
 /**
  * Fetch a product page for the SCRAPE path with manual redirect handling.
  *
- * See `classifyAtomoRedirect`. A second hop is not followed: Átomo's canonical
- * redirect is a single 301, and a chain is treated as not found.
+ * Each hop is judged against the stored URL (`classifyAtomoRedirect`), so a
+ * chain is followed only while it is still the product we track. A hop to a
+ * category or the home is `region_unavailable`; a hop to another product is
+ * `product_not_found` (the caller searches the EAN before giving up).
  */
 async function fetchAtomoProductHtml(
   url: string,
@@ -261,49 +293,59 @@ async function fetchAtomoProductHtml(
   logger: ScrapeContext['logger'],
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<AtomoPage> {
-  const res = await atomoFetch(url, signal, timeoutMs, 'manual');
+  const expectedEan = extractEanFromUrl(url);
+  let current = url;
 
-  if (res.status >= 300 && res.status < 400) {
-    const location = res.headers.get('location') ?? '';
-    const dest = location ? new URL(location, url).toString() : '';
-    const expectedEan = extractEanFromUrl(url);
-    const destEan = dest ? extractEanFromUrl(dest) : null;
-    const decision = dest
-      ? classifyAtomoRedirect({
-          fromUrl: url,
-          destUrl: dest,
-          destIsOtherCatalogProduct: destEan ? isOtherCatalogProduct(destEan, expectedEan) : false,
-        })
-      : 'reject';
-
-    if (decision === 'follow') {
-      logger.info(
-        { from: url, to: dest, destEan },
-        destEan && expectedEan && destEan !== expectedEan
-          ? 'Átomo relabeled this listing (new barcode, same id) — following redirect'
-          : 'Átomo slug change — following redirect to same-EAN product',
-      );
-      const res2 = await atomoFetch(dest, signal, timeoutMs, 'manual');
-      if (res2.status >= 300 && res2.status < 400) {
-        throw new ScrapeError(
-          'product_not_found',
-          `Atomo redirect chained again: ${url} -> ${dest}`,
-          { httpStatus: res2.status },
-        );
-      }
-      throwForAtomoStatus(res2.status, dest);
-      return { html: await res2.text(), finalUrl: canonicalizeUrl(dest) };
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const res = await atomoFetch(current, signal, timeoutMs, 'manual');
+    if (res.status < 300 || res.status >= 400) {
+      throwForAtomoStatus(res.status, current);
+      return { html: await res.text(), finalUrl: canonicalizeUrl(current) };
     }
 
-    throw new ScrapeError(
-      'product_not_found',
-      `Atomo redirected (status=${res.status}) to a different/absent product: ${url} -> ${dest || '(no location)'}`,
-      { httpStatus: res.status },
+    const location = res.headers.get('location') ?? '';
+    if (!location) {
+      throw new ScrapeError('unknown', `Atomo answered ${res.status} without a Location for ${current}`, {
+        httpStatus: res.status,
+      });
+    }
+    const dest = new URL(location, current).toString();
+
+    if (isAtomoListingUrl(dest)) {
+      throw new ScrapeError(
+        'region_unavailable',
+        `Atomo redirected (status=${res.status}) ${url} to a listing, off sale: ${current} -> ${dest}`,
+        { httpStatus: res.status },
+      );
+    }
+
+    const destEan = extractEanFromUrl(dest);
+    const decision = classifyAtomoRedirect({
+      fromUrl: url,
+      destUrl: dest,
+      destIsOtherCatalogProduct: destEan ? isOtherCatalogProduct(destEan, expectedEan) : false,
+    });
+    if (decision === 'reject') {
+      throw new ScrapeError(
+        'product_not_found',
+        `Atomo redirected (status=${res.status}) to a different product: ${current} -> ${dest}`,
+        { httpStatus: res.status },
+      );
+    }
+
+    logger.info(
+      { from: current, to: dest, destEan },
+      destEan && expectedEan && destEan !== expectedEan
+        ? 'Átomo relabeled this listing (new barcode, same id) — following redirect'
+        : 'Átomo slug change — following redirect to same-EAN product',
     );
+    current = dest;
   }
 
-  throwForAtomoStatus(res.status, url);
-  return { html: await res.text(), finalUrl: canonicalizeUrl(url) };
+  throw new ScrapeError(
+    'unknown',
+    `Atomo kept redirecting ${url} after ${MAX_REDIRECT_HOPS} hops (last: ${current})`,
+  );
 }
 
 /** Attach the live URL when it differs from the one stored at ingest. */
@@ -468,9 +510,12 @@ export const atomoAdapter: SupermarketAdapter = {
       const page = await fetchAtomoProductHtml(ctx.externalUrl, ctx.signal, ctx.logger);
       return withStoredUrlHeal(parseAtomoHtml(page.html, ctx), ctx.externalUrl, page.finalUrl);
     } catch (err) {
-      // The stored URL was reused by another SKU, or it 404s. The EAN may
-      // still be on sale under a new id — search before declaring it gone.
-      if (err instanceof ScrapeError && err.type === 'product_not_found') {
+      // The stored URL was reused by another SKU, 404s, or was taken off sale.
+      // The EAN may still be on sale under a new id — search before giving up.
+      if (
+        err instanceof ScrapeError &&
+        (err.type === 'product_not_found' || err.type === 'region_unavailable')
+      ) {
         const recovered = await recoverAtomoByEan(ctx);
         if (recovered) return recovered;
       }
@@ -534,9 +579,7 @@ export function parseAtomoHtml(
   const currency = offer?.priceCurrency || 'ARS';
 
   // -- Stock ---------------------------------------------------------------
-  // schema.org availability strings: "https://schema.org/InStock", etc.
-  const availability = offer?.availability ?? '';
-  const inStock = /InStock(?!s)/i.test(availability);
+  const inStock = atomoInStock(offer?.availability, html);
 
   // -- Images: schema field can be a string, an array, or an object.
   let imageUrl: string | undefined;
@@ -584,6 +627,23 @@ export function parseAtomoHtml(
   };
   if (listPrice !== undefined) result.listPrice = listPrice;
   return result;
+}
+
+/**
+ * Stock, from the JSON-LD availability ("https://schema.org/InStock", …).
+ * When the theme leaves it out, from PrestaShop's own `availability` in the
+ * `data-product` JSON: "available" and "last_remaining_items" sell, anything
+ * else ("unavailable") does not. With neither, in stock, as the other chains
+ * do with a page that lists the product with a price.
+ */
+export function atomoInStock(jsonLdAvailability: string | undefined, html: string): boolean {
+  if (jsonLdAvailability) return /InStock(?!s)/i.test(jsonLdAvailability);
+  const q = `(?:&quot;|")`;
+  const prestashop = html.match(
+    new RegExp(`${q}availability${q}\\s*:\\s*${q}([a-z_]+)${q}`),
+  )?.[1];
+  if (prestashop) return prestashop === 'available' || prestashop === 'last_remaining_items';
+  return true;
 }
 
 /**

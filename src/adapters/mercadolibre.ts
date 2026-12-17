@@ -26,7 +26,7 @@
 import { ScrapeError } from '../shared/errors.js';
 import { getAccessToken } from './mercadolibre-auth.js';
 import { loadMlPage } from './mercadolibre-browser.js';
-import { parseMlPdp } from './mercadolibre-pdp.js';
+import { assertPdpSeller, parseMlPdp } from './mercadolibre-pdp.js';
 import type {
   ProductInfo,
   Promotion,
@@ -367,13 +367,15 @@ function pinnedItemId(externalUrl: string | null): string | undefined {
  * We do NOT use the catalog buy-box (that's whatever seller is winning). ML
  * silently ignores the `item_id` pin when that listing is gone and shows
  * another seller instead, so the displayed seller must be Ecomodico or we
- * surface `product_not_found` (they stopped selling it, or relisted it under a
- * new item id).
+ * surface `product_not_found` saying another seller sells it (they stopped
+ * selling it, or relisted it under a new item id). A seller we can't read is
+ * `selector_failed` (see assertPdpSeller).
  */
 async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
   const id = ctx.externalId?.trim();
   if (!id) {
-    throw new ScrapeError('product_not_found', 'MercadoLibre scrape called without an external_id');
+    // Our data is missing, not the product.
+    throw new ScrapeError('unknown', 'MercadoLibre scrape called without an external_id');
   }
 
   const pinned = pinnedItemId(ctx.externalUrl);
@@ -388,13 +390,11 @@ async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
         `challenged=${page.challenged})`,
     );
   }
-  if (parsed.sellerId !== ECOMODICO_SELLER_ID) {
-    throw new ScrapeError(
-      'product_not_found',
-      `MercadoLibre: the PDP shows seller ${parsed.sellerId ?? '?'} (item ${parsed.itemId ?? '?'}), ` +
-        `not Ecomodico — listing ${pinned ?? '(no item_id)'} is no longer active`,
-    );
-  }
+  assertPdpSeller(
+    parsed,
+    { id: ECOMODICO_SELLER_ID, name: 'Ecomodico' },
+    { url, pinnedItemId: pinned },
+  );
   const offer: EcomodicoOffer = {
     itemId: parsed.itemId,
     price: parsed.price,

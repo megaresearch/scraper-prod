@@ -12,24 +12,9 @@
 import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
 import { notifyAlert, buildSupermarketAlertActions, type Severity } from './notify.js';
+import type { AlertType } from './types.js';
 
-export type AlertType =
-  | 'supermarket_down'
-  | 'supermarket_blocked'
-  | 'supermarket_drop'
-  | 'supermarket_degraded'
-  | 'supermarket_unstable'
-  | 'selector_broken'
-  | 'rate_limited'
-  | 'auth_required'
-  | 'product_not_found'
-  | 'price_missing'
-  | 'price_anomaly'
-  | 'stock_change'
-  | 'revista_review'
-  | 'revista_failed'
-  | 'revista_disabled'
-  | 'revista_stuck';
+export type { AlertType } from './types.js';
 
 export interface CreateAlertArgs {
   severity: Severity;

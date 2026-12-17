@@ -1,0 +1,31 @@
+{
+  "data": {
+    "id": "a1c3e5f7-2b4d-4f6a-8c0e-1a3c5e7f9b2d",
+    "rule_id": "duplicate_mappings",
+    "supermarket_id": "maxiconsumo",
+    "supermarket_name": "Maxiconsumo",
+    "product_id": "3f1e2d4c-5b6a-4798-8a9b-0c1d2e3f4a5b",
+    "ean": "7700000000028",
+    "subject_key": "3f1e2d4c-5b6a-4798-8a9b-0c1d2e3f4a5b",
+    "subject_label": "ESPONJAS MARCA CUADRICULADA",
+    "reason": "2 mapeos web activos del mismo producto: 1111, 2222.",
+    "evidence": {
+      "mappings": [
+        { "id": "6c5b4a39-2817-4f6e-9d0c-1b2a3c4d5e6f", "external_id": "1111", "url": "https://www.example.com/p/1111" },
+        { "id": "7d6c5b4a-3928-4170-8e1d-2c3b4d5e6f70", "external_id": "2222", "url": "https://www.example.com/p/2222" }
+      ]
+    },
+    "status": "dismissed",
+    "is_new": false,
+    "first_day": "2026-11-20",
+    "last_day": "2026-11-20",
+    "days_count": 1,
+    "rules_version": "1.efce8ec9",
+    "resolved_day": null,
+    "dismissed_reason": "Uno de los dos se pausa mañana",
+    "dismissed_by": "panel",
+    "dismissed_at": "2026-11-20T14:12:09.000Z",
+    "link": { "product_id": "3f1e2d4c-5b6a-4798-8a9b-0c1d2e3f4a5b", "supermarket_id": "maxiconsumo" }
+  },
+  "meta": { "ts": "2026-11-20T14:12:09.120Z" }
+}

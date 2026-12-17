@@ -8,7 +8,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetch as undiciFetch } from 'undici';
-import { atomoAdapter, classifyAtomoRedirect } from './atomo.js';
+import { ScrapeError } from '../shared/errors.js';
+import { atomoAdapter, atomoInStock, classifyAtomoRedirect, isAtomoListingUrl } from './atomo.js';
 import type { Logger } from '../shared/logger.js';
 import type { ScrapeContext } from './types.js';
 
@@ -154,5 +155,133 @@ describe('atomo adapter — moved listings', () => {
     expect(result.canonicalUrl).toBe(FRAG_NEW);
     const called = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(called.some((u) => u === REGULAR)).toBe(false);
+  });
+});
+
+// A rename chain: the old `--<EAN>` URL, its `---<EAN>` form, and a later slug.
+const CIF_OLD =
+  'https://atomoconviene.com/atomo-ecommerce/desodorantes-y-desinfectantes/40035-desinfectante-de-ambiente-cif-aerosol-lavanda-360-cc--7791290795785.html';
+const CIF_MID =
+  'https://atomoconviene.com/atomo-ecommerce/desodorantes-y-desinfectantes/40035-desinf-ambiente-cif-aer-lavanda-360-cc---7791290795785.html';
+const CIF_NEW =
+  'https://atomoconviene.com/atomo-ecommerce/desodorantes-y-desinfectantes/40035-desinf-ambiente-cif-aerosol-lavanda-360-ml---7791290795785.html';
+const LAVANDINAS = 'https://atomoconviene.com/atomo-ecommerce/191-lavandina';
+const AYUDIN_4L =
+  'https://atomoconviene.com/atomo-ecommerce/lavandina/63215-lavandina-ayudin-original-4000-ml---7793253006716.html';
+const AYUDIN_4L_MOVED =
+  'https://atomoconviene.com/atomo-ecommerce/lavandina/70001-lavandina-ayudin-original-4000-ml---7793253006716.html';
+const NO_RESULTS = '<html><body><section id="products"><p>No hay productos</p></section></body></html>';
+
+async function scrapeError(url: string): Promise<ScrapeError> {
+  const err = await atomoAdapter.scrape(ctxFor(url)).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(ScrapeError);
+  return err as ScrapeError;
+}
+
+describe('isAtomoListingUrl', () => {
+  it('is true for a category and for the shop home', () => {
+    expect(isAtomoListingUrl(LAVANDINAS)).toBe(true);
+    expect(isAtomoListingUrl('https://atomoconviene.com/atomo-ecommerce/')).toBe(true);
+    expect(isAtomoListingUrl('https://atomoconviene.com/')).toBe(true);
+  });
+
+  it('is false for a product page', () => {
+    expect(isAtomoListingUrl(AYUDIN_4L)).toBe(false);
+    expect(isAtomoListingUrl(CIF_MID)).toBe(false);
+  });
+});
+
+describe('atomo adapter — redirects', () => {
+  it('follows a rename chain while it is still the same product', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === CIF_OLD) return resp({ status: 301, location: CIF_MID });
+      if (url === CIF_MID) return resp({ status: 301, location: CIF_NEW });
+      if (url === CIF_NEW) {
+        return resp({ status: 200, body: productHtml('DESINF.AMBIENTE CIF AER LAVANDA 360 CC.', '7791290795785', '4640') });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const result = await atomoAdapter.scrape(ctxFor(CIF_OLD));
+    expect(result.price).toBe(4640);
+    expect(result.canonicalUrl).toBe(CIF_NEW);
+  });
+
+  it('a redirect to a category is region_unavailable, after a search that finds nothing', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === AYUDIN_4L) return resp({ status: 301, location: '/atomo-ecommerce/191-lavandina' });
+      if (url.includes('/busqueda?')) return resp({ status: 200, body: NO_RESULTS });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const err = await scrapeError(AYUDIN_4L);
+    expect(err.type).toBe('region_unavailable');
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/busqueda?'))).toBe(true);
+  });
+
+  it('a rename that ends in a category is region_unavailable too', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === CIF_OLD) return resp({ status: 301, location: CIF_MID });
+      if (url === CIF_MID) return resp({ status: 301, location: 'https://atomoconviene.com/atomo-ecommerce/189-desodorantes-y-desinfectantes' });
+      if (url.includes('/busqueda?')) return resp({ status: 200, body: NO_RESULTS });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    expect((await scrapeError(CIF_OLD)).type).toBe('region_unavailable');
+  });
+
+  it('scrapes the EAN under its new id when the old one went to a category', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === AYUDIN_4L) return resp({ status: 301, location: LAVANDINAS });
+      if (url.includes('/busqueda?')) return resp({ status: 200, body: `<a href="${AYUDIN_4L_MOVED}">lavandina</a>` });
+      if (url === AYUDIN_4L_MOVED) {
+        return resp({ status: 200, body: productHtml('LAVANDINA AYUDIN ORIGINAL 4000 ML.', '7793253006716', '5290') });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const result = await atomoAdapter.scrape(ctxFor(AYUDIN_4L));
+    expect(result.price).toBe(5290);
+    expect(result.canonicalUrl).toBe(AYUDIN_4L_MOVED);
+  });
+
+  it('a 404 is still product_not_found', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === LYSO_NEW) return resp({ status: 404 });
+      if (url.includes('/busqueda?')) return resp({ status: 200, body: NO_RESULTS });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    expect((await scrapeError(LYSO_NEW)).type).toBe('product_not_found');
+  });
+
+  it('a redirect without a Location is a load failure, not "does not exist"', async () => {
+    fetchMock.mockImplementation(async () => resp({ status: 301 }));
+    expect((await scrapeError(AYUDIN_4L)).type).toBe('unknown');
+  });
+});
+
+describe('atomoInStock', () => {
+  const dataProduct = (availability: string): string =>
+    `<div data-product="{&quot;id_product&quot;:40035,&quot;availability&quot;:&quot;${availability}&quot;,&quot;availability_message&quot;:&quot;&quot;}"></div>`;
+
+  it('reads the JSON-LD availability when present', () => {
+    expect(atomoInStock('http://schema.org/InStock', '')).toBe(true);
+    expect(atomoInStock('http://schema.org/OutOfStock', dataProduct('available'))).toBe(false);
+  });
+
+  it("without it, reads PrestaShop's availability from data-product", () => {
+    expect(atomoInStock(undefined, dataProduct('last_remaining_items'))).toBe(true);
+    expect(atomoInStock(undefined, dataProduct('available'))).toBe(true);
+    expect(atomoInStock(undefined, dataProduct('unavailable'))).toBe(false);
+  });
+
+  it('with no signal at all, the listed product is in stock', () => {
+    expect(atomoInStock(undefined, '<html></html>')).toBe(true);
   });
 });

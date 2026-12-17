@@ -9,6 +9,12 @@
  *      (totals + per-chain `metadata.stats_by_supermarket`).
  *   3. Evaluate incidents per chain (src/alerts/aggregate.ts + policy.ts).
  *   4. Update each supermarket's `health_status`.
+ *   (Before the stats: suppress bogus low prices, and take back to 'active'
+ *   the lifecycle of the mappings the run found with a price.)
+ *   5. Run the monitoring over the day (src/monitor/pass.ts), before the day
+ *      is published, and after the day's main run send the daily summary
+ *      (once a day: not after recoveries). Best-effort: it never blocks
+ *      finalize or publishing.
  *
  * Why poll instead of triggering off the worker? Two reasons:
  *   - Workers don't reliably know which job is "the last one" (jobs span
@@ -27,6 +33,8 @@ import {
 } from '../alerts/aggregate.js';
 import { loadRunDiagnostics, type RunProgress } from '../shared/runDiagnostics.js';
 import { runAnomalySuppression } from '../shared/priceAnomaly.js';
+import { runMonitorAfterRun } from '../monitor/pass.js';
+import { reactivateLifecycleForRun } from './lifecycle.js';
 
 /**
  * Short guard for brand-new runs whose total_jobs has not been stamped yet.
@@ -86,15 +94,15 @@ async function finalizeRun(
   const log = logger.child({ runId: run.id });
 
   // 1. Update scrape_runs row.
-  //    `review_status` stays at its 'pending_review' default — the run is now
-  //    finished but NOT yet visible to the client. An operator publishes it via
-  //    POST /v1/runs/:id/publish (see src/orchestrator/publish.ts). We set it
-  //    explicitly here so intent is clear and pre-default rows are covered.
+  //    `review_status` is left alone: a new run starts at its 'pending_review'
+  //    default and stays invisible to the client until an operator publishes
+  //    it via POST /v1/runs/:id/publish (see src/orchestrator/publish.ts). A
+  //    recovery still running when its day was published was already flipped
+  //    to 'published'; resetting it here hid its prices.
   const { error: updateErr } = await db
     .from('scrape_runs')
     .update({
       status: 'completed',
-      review_status: 'pending_review',
       finished_at: new Date().toISOString(),
       succeeded: progress.succeeded,
       failed: progress.failed,
@@ -120,7 +128,19 @@ async function finalizeRun(
     log.error({ err }, 'price-anomaly suppression failed (run still finalized)');
   }
 
-  // 2. Per-chain stats (merged with the source run for recovery runs),
+  // 1.6. A mapping whose lifecycle says out of stock or delisted goes back to
+  //       'active' when this run found it with a price (after the suppression
+  //       above, so a suppressed price doesn't count). Best-effort.
+  try {
+    const lifecycle = await reactivateLifecycleForRun(run.id);
+    if (lifecycle.reactivated > 0) {
+      log.info(lifecycle, 'lifecycle back to active after a scraped price');
+    }
+  } catch (err) {
+    log.error({ err }, 'lifecycle reactivation failed (run still finalized)');
+  }
+
+  // 2. Per-chain stats (merged with the day's run for recovery runs),
   //    persisted as history for the incident baseline.
   let runStats: RunStats | null = null;
   try {
@@ -148,6 +168,12 @@ async function finalizeRun(
       log.error({ err }, 'health update failed (run still finalized)');
     }
   }
+
+  // 5. Monitoring: data-quality rules over the day's prices, after the
+  //    incidents and before publishing. Findings show in Publicación; the rules
+  //    marked "al momento" reach Telegram. After the day's main run it also
+  //    sends the daily summary, once a day. Never throws (errors go to Sentry).
+  await runMonitorAfterRun(run.id);
 
   log.info(
     {

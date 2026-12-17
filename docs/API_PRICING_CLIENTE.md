@@ -97,7 +97,7 @@ primera página con el conjunto de datos más reciente.
 | `limit` | entero | `100` | Cantidad de registros por página (máximo `1000`). |
 | `from` | fecha `YYYY-MM-DD` | — | Fecha de relevamiento desde (inclusive). |
 | `to` | fecha `YYYY-MM-DD` | — | Fecha de relevamiento hasta (inclusive). |
-| `supermarket` | texto | — | Cadena/s a filtrar. Admite múltiples separadas por coma, ej. `coto,carrefour`. |
+| `supermarket` | texto | — | Cadena/s a filtrar, por su identificador (ej. `maxi-carrefour`) o por el nombre que figura en el campo `Cadena` (ej. `MAXI CARREFOUR`), sin distinguir mayúsculas de minúsculas. Admite múltiples separadas por coma y se pueden combinar ambas formas, ej. `coto,carrefour` o `maxi-carrefour,LA ANONIMA`. Un valor que no corresponde a ninguna cadena no devuelve registros. |
 | `canal` | texto | — | Canal a filtrar, ej. `SPM NACIONAL`, `SPM REGIONAL`, `MAY NACIONAL`. |
 | `ean` | texto | — | Filtra por un EAN puntual. |
 
@@ -247,11 +247,11 @@ La respuesta es un objeto con la siguiente estructura:
 | `EAN` | Sí | Código de barras (EAN-13). | `"7790520995285"` |
 | `Desc_Sku_Sitio` | Sí | Descripción del producto tal como figura en el sitio relevado. | `"DESINF.AMBIENTE LYSOFORM ORIGINAL 360 ML."` |
 | `Estado` | Sí | Estado del relevamiento del registro. `Disponible` indica un precio real; cualquier otro valor indica que ese día no hubo precio y explica el motivo (ver [Estados](#51-estados-del-registro-estado)). | `"Disponible"` |
-| `Precio_Regular` | Sí | Precio regular (de lista). **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`. | `"3648"` |
-| `Precio_c_Oferta_1` | Sí | Precio con la 1ª promoción vigente. **Vacío (`""`)** si no hay promoción. | `"2999"` |
-| `Precio_c_Oferta_2` | Sí | Precio con una 2ª promoción simultánea. **Vacío (`""`)** si no hay una segunda promoción. | `""` |
-| `Promocion_1` | Sí | Descripción de la 1ª promoción. **Vacío (`""`)** si no hay promoción. | `"2da unidad al 70%"` |
-| `Promocion_2` | Sí | Descripción de la 2ª promoción. **Vacío (`""`)** si no hay una segunda promoción. | `""` |
+| `Precio_Regular` | Sí | Precio regular, el habitual de la cadena. **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`, y también en un producto disponible cuando la fuente mostró solo el precio de oferta y no hay un regular conocido de esa cadena en los últimos 30 días (ver 5.2). | `"3648"` |
+| `Precio_c_Oferta_1` | Sí | Precio con la promoción de `Promocion_1`. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción. Si la cadena muestra un precio tachado, lleva el precio de venta (o el de la promoción, si es más bajo), aunque `Promocion_1` venga vacío. **Vacío (`""`)** si no hay precio tachado ni promoción del producto (ver 5.3). | `"2999"` |
+| `Precio_c_Oferta_2` | Sí | Precio con la promoción de `Promocion_2` cuando es una segunda promoción del producto, calculado igual que `Precio_c_Oferta_1`. **Vacío (`""`)** si `Promocion_2` es de tarjeta, de medio de pago o de un programa de clientes, o si no hay segunda promoción (ver 5.3). | `""` |
+| `Promocion_1` | Sí | Descripción de la promoción del producto. **Vacío (`""`)** si el producto no tiene una promoción propia, aunque tenga una de tarjeta o de un programa de clientes (ver 5.3). | `"2da unidad al 70%"` |
+| `Promocion_2` | Sí | Una segunda promoción del producto o, si no la hay, la promoción de tarjeta, de medio de pago o de un programa de clientes (ver 5.3). **Vacío (`""`)** si no hay ninguna. | `""` |
 | `Descuento_Unitario` | Sí | Descuento unitario efectivo (0 a 1) derivado de precio de lista vs. precio con oferta. **Vacío (`""`)** si no hay descuento. | `"0.1779"` |
 | `URL` | Sí | URL de la página del producto relevada. | `"https://..."` |
 | `Precio_Mas_Bajo` | Sí | Precio más bajo detectado (considerando ofertas vigentes). **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`. | `"2999"` |
@@ -268,22 +268,97 @@ La respuesta es un objeto con la siguiente estructura:
 
 ### 5.1 Estados del registro (`Estado`)
 
-Para que la serie histórica **no tenga huecos**, todo producto relevado genera un
-registro por día, incluso cuando no se obtuvo un precio. El campo `Estado` indica
-qué ocurrió en cada caso:
+Cada producto relevado genera un registro por día, incluso cuando no se obtuvo un
+precio. El campo `Estado` indica qué ocurrió en cada caso:
 
 | `Estado` | Significado | Precio |
 |----------|-------------|--------|
 | `Disponible` | Precio relevado correctamente. | Presente |
 | `Sin stock` | Producto sin stock confirmado ese día. | Vacío (o último precio conocido) |
+| `En stock sin precio` | Relevamiento presencial: el producto estaba en la góndola, con stock, pero su precio no se pudo tomar. | Vacío |
 | `No encontrado` | La página del producto no existe / fue dada de baja en el sitio. | Vacío |
 | `Discontinuado` | Producto discontinuado o removido del catálogo de la cadena. | Vacío |
 
 Todos los estados describen una **situación real del producto** (con precio, sin
-stock, o dado de baja). Solo se publican registros ya verificados.
+stock, sin precio a la vista, o dado de baja). Solo se publican registros ya verificados.
+
+Los inconvenientes del relevamiento (por ejemplo, un sitio que ese día no respondió) no
+describen al producto y **no se publican como registros**. Por eso, un día en que un
+producto no se pudo relevar en una cadena no tiene registro de ese producto en esa cadena:
+la ausencia del registro indica que ese día no hay dato, no que el producto falte. Lo mismo
+pasa cuando la cadena oculta el producto ese día sin darlo de baja (por ejemplo, su página
+lleva al inicio del sitio): eso no alcanza para saber si tiene stock, y no hay registro.
 
 > **Recomendación:** filtrar por `Estado == "Disponible"` cuando solo se necesiten
-> precios efectivos; conservar los demás estados para auditar la continuidad de la serie.
+> precios efectivos; conservar los demás estados para conocer el motivo de los días sin
+> precio.
+
+### 5.2 Cuando la fuente muestra solo el precio de oferta
+
+Algunas fuentes publican el precio de oferta sin el precio habitual. La regla es la misma en
+todas las cadenas, web o folleto:
+
+- un **folleto** que trae un solo precio;
+- una **página web** con un cartel de oferta (por ejemplo `"En oferta"` o `"Folleto Maxi"`)
+  que no trae precio tachado ni un precio, porcentaje o cantidad propios.
+
+En esos registros:
+
+- `Precio_Regular` lleva el último precio regular conocido del producto en esa cadena, si es de
+  los últimos 30 días y es más alto que el precio publicado, y `Precio_c_Oferta_1` lleva el
+  precio de oferta.
+- Si no hay un regular de los últimos 30 días, `Precio_Regular` viene **vacío (`""`)** aunque
+  `Estado` sea `"Disponible"`, y el precio está en `Precio_c_Oferta_1`. `DIFF_VS_EDP` e
+  `IDX_VS_COMPETENCIA`, que se calculan con el regular, también vienen vacíos.
+- Si el último regular conocido no es más alto que el precio publicado, ese precio va como
+  `Precio_Regular`.
+
+| Fuente | `Precio_Regular` | `Precio_c_Oferta_1` | `Promocion_1` |
+|--------|------------------|---------------------|---------------|
+| Folleto a $2.199; regular de la cadena hace 10 días: $3.229 | `"3229"` | `"2199"` | `"Folleto"` |
+| Folleto a $2.199; sin regular en los últimos 30 días | `""` | `"2199"` | `"Folleto"` |
+| Página web con el cartel "En oferta" a $2.570, sin tachado; regular de la cadena hace 7 días: $3.756 | `"3756"` | `"2570"` | `"En oferta"` |
+
+Un precio que baja sin ninguna de esas señales (sin tachado, cartel ni promoción) se publica
+como regular: puede ser una oferta o un precio nuevo, y no se cambia sin revisarlo.
+
+### 5.3 Promociones: qué va en cada columna
+
+Cada registro tiene dos lugares para promociones: `Promocion_1` con `Precio_c_Oferta_1`, y
+`Promocion_2` con `Precio_c_Oferta_2`. Las promociones se separan en dos tipos:
+
+- **Del producto:** dependen solo del producto. Un descuento directo (`"25%"`), una promoción por
+  cantidad (`"3x2"`, `"2do al 70%"`), un precio mayorista desde cierta cantidad.
+- **De tarjeta o de clientes:** dependen de cómo se paga o de quién compra. Un descuento con la
+  tarjeta o la cuenta de la cadena, cuotas, o una promoción exclusiva de un programa de clientes de
+  la cadena (por ejemplo, las de Mi Carrefour).
+
+Cómo se completan las columnas:
+
+- **Una promoción del producto**, con o sin promociones de tarjeta: la del producto va en
+  `Promocion_1`, con su precio en `Precio_c_Oferta_1`. Si además hay una de tarjeta o de clientes, va
+  en `Promocion_2`.
+- **Dos o más promociones del producto:** las dos primeras van en `Promocion_1` y `Promocion_2`, cada
+  una con su precio. Las de tarjeta o de clientes no se informan.
+- **Solo promociones de tarjeta o de clientes:** `Promocion_1` va vacío y la promoción va en
+  `Promocion_2`.
+- **Sin promociones:** las dos columnas van vacías.
+
+Las promociones de tarjeta o de clientes no tienen precio: `Precio_c_Oferta_2` va vacío, porque no
+todos los compradores acceden a ellas. Si hay más de una, va la primera que muestra la cadena.
+
+Ejemplos, para un producto con precio regular de $1.000:
+
+| Lo que muestra la cadena | `Promocion_1` | `Precio_c_Oferta_1` | `Promocion_2` | `Precio_c_Oferta_2` |
+|--------------------------|---------------|---------------------|---------------|---------------------|
+| "2do al 70%" y "Tarjeta 15%" | `"2do al 70%"` | `"650"` | `"Tarjeta 15%"` | `""` |
+| "25%", "2do al 70%" y "Tarjeta 15%" | `"25%"` | `"750"` | `"2do al 70%"` | `"650"` |
+| Solo "Tarjeta 15%" | `""` | `""` | `"Tarjeta 15%"` | `""` |
+| Solo "2do al 50% Mi Crf" (exclusiva de Mi Carrefour) | `""` | `""` | `"2do al 50% Mi Crf"` | `""` |
+| Precio tachado de $1.000, venta a $900, y "Tarjeta 15%" | `""` | `"900"` | `"Tarjeta 15%"` | `""` |
+
+En el último caso `Precio_Regular` es `"1000"`: el precio tachado es una rebaja de góndola, para
+todos los compradores, y por eso va en `Precio_c_Oferta_1` aunque no haya texto de promoción.
 
 ---
 
@@ -380,10 +455,18 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
 - El servicio entrega únicamente la información de **días ya verificados y
   publicados** por nuestro equipo. Por eso "los datos más recientes" corresponden al
   último día publicado, que puede tener una breve demora respecto del relevamiento.
-- Cada producto verificado tiene un registro por día. Cuando no hubo precio pero sí
-  una situación real (sin stock, baja del catálogo), el registro se entrega igualmente
-  con el `Estado` correspondiente (ver sección 5.1). Los inconvenientes operativos del
-  relevamiento no se publican como registros.
+- Cada producto relevado tiene un registro por día, cadena y zona. Cuando no hubo precio
+  pero sí una situación real (sin stock, en stock sin precio, baja del catálogo), el
+  registro se entrega igualmente con el `Estado` correspondiente (ver sección 5.1). Los
+  inconvenientes operativos del relevamiento no se publican como registros: el día en que
+  un producto no se pudo relevar en una cadena, no hay registro de ese producto en esa
+  cadena.
+- Se entregan los productos del listado acordado con el cliente. Un producto que una cadena
+  publica con otro código de barras, o que no está en el listado, no se entrega.
+- Si el mismo día hay precio relevado en el local y precio de la web o del folleto de esa
+  cadena, se entrega solo el del local, con la `Zona` de la visita. Si el producto se
+  consultó más de una vez en el día, se entrega la consulta con precio, y entre dos con
+  precio, la última.
 - Todos los valores de `PriceData` se entregan como texto (string).
 - Las fechas (`Fecha_Creacion`, `Fecha_Modificacion`) se expresan en formato ISO 8601
   (UTC).

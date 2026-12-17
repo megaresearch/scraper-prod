@@ -31,7 +31,15 @@
       ],
       "status": "pending",
       "reviewed_by": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "regular_choice": null,
+      "client_prices": {
+        "basis": "approval",
+        "regular": 1599.0,
+        "regular_source": "history",
+        "offer": 1299.0,
+        "last_regular": { "price": 1599.0, "scraped_at": "2026-06-25T13:02:11.000Z", "snapshot_id": 98211 }
+      }
     },
     {
       "id": "22222222-2222-4222-8222-222222222222",
@@ -65,7 +73,15 @@
       ],
       "status": "pending",
       "reviewed_by": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "regular_choice": null,
+      "client_prices": {
+        "basis": "approval",
+        "regular": 1899.0,
+        "regular_source": "flyer",
+        "offer": 1499.0,
+        "last_regular": null
+      }
     },
     {
       "id": "33333333-3333-4333-8333-333333333333",
@@ -89,7 +105,9 @@
       "candidates": [],
       "status": "pending",
       "reviewed_by": null,
-      "reviewed_at": null
+      "reviewed_at": null,
+      "regular_choice": null,
+      "client_prices": null
     }
   ],
   "pagination": { "page": 1, "limit": 50, "total": 3, "totalPages": 1 },

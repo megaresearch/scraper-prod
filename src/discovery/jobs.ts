@@ -182,12 +182,16 @@ function parseDiscoverOutcomes(value: unknown): DiscoverOutcome[] {
     ) {
       continue;
     }
+    const warning = row.mappingWarning as { code?: unknown } | null | undefined;
     out.push({
       ean: row.ean,
       supermarketId: row.supermarketId,
       result: row.result,
       url: typeof row.url === 'string' ? row.url : undefined,
       error: typeof row.error === 'string' ? row.error : undefined,
+      ...(warning && typeof warning === 'object' && warning.code === 'duplicate_web_mapping'
+        ? { mappingWarning: row.mappingWarning as DiscoverOutcome['mappingWarning'] }
+        : {}),
     });
   }
   return out;

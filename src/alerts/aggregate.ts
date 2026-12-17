@@ -3,8 +3,9 @@
  *
  * Runs once when a scrape_run finalizes (never mid-run):
  *   1. loadEffectiveRunStats — final outcome per product, grouped by chain.
- *      For a recovery run the numbers are merged with its source run, so
- *      "did the chain work today" reflects both passes.
+ *      For a recovery run the numbers are those of the whole day: the day's
+ *      run and every recovery under it, each product counted once, so "did
+ *      the chain work today" reflects every pass.
  *   2. recordRunStats — persists per-chain totals in
  *      scrape_runs.metadata.stats_by_supermarket; that history is the
  *      baseline for the "drop" rule.
@@ -15,9 +16,10 @@
  *   4. updateSupermarketHealth — the supermarkets.health_status badge.
  */
 
-import { db, fetchInChunks } from '../shared/db.js';
+import { db, fetchAllPages, fetchInChunks } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
 import { loadRunDiagnostics } from '../shared/runDiagnostics.js';
+import { loadRunFamily } from '../shared/runFamily.js';
 import { scheduleSupermarketRecovery, shouldAutoRecover } from '../orchestrator/recovery.js';
 import type { AlertType } from './createAlert.js';
 import { raiseIncident, resolveIncident } from './incidents.js';
@@ -72,6 +74,8 @@ export interface RunStats {
   startedAt: string;
   isRecovery: boolean;
   sourceRunId: string | null;
+  /** For a recovery: the day's run, where the day's totals are kept. */
+  rootRunId?: string | null;
   stats: SupermarketStat[];
 }
 
@@ -223,39 +227,99 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Stats for a finalized run. A recovery run only re-scraped one chain's
- * failures, so its totals are merged onto the source run's stored totals:
- * total = source total, succeeded = source + recovered. The error counts and
- * samples stay the recovery's — they describe what is still broken.
+ * A recovery's stats with the day's totals: per chain, `total` is the day's
+ * run stored total (merging never changes it) and `succeeded` the products of
+ * the chain with a success in ANY run of the family, each counted once. The
+ * error counts and samples stay the recovery's: they describe what is still
+ * broken.
+ *
+ * Adding the recovery's successes to the stored `succeeded` (as before)
+ * counted a product twice when two recoveries retried it (a second retry of
+ * the day, or a retry of the day's run after a first recovery), and a chained
+ * recovery merged onto its parent's already merged totals.
+ */
+export function mergeDayStats(
+  stats: SupermarketStat[],
+  rootStored: Record<string, StoredStat>,
+  dayMappingsWithSuccess: ReadonlyMap<string, ReadonlySet<string>>,
+): SupermarketStat[] {
+  return stats.map((stat) => {
+    const src = rootStored[stat.supermarketId];
+    if (!src) return stat;
+    const recovered = dayMappingsWithSuccess.get(stat.supermarketId)?.size ?? 0;
+    const succeeded = Math.min(src.total, recovered);
+    return { ...stat, total: src.total, succeeded, failed: src.total - succeeded };
+  });
+}
+
+/** Per chain, the mappings with a successful attempt in any of `runIds`. */
+async function loadMappingsWithSuccess(
+  runIds: string[],
+  supermarketIds: string[],
+): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  if (runIds.length === 0 || supermarketIds.length === 0) return out;
+
+  const mappings = await fetchAllPages<{ id: string; supermarket_id: string }>((from, to) =>
+    db
+      .from('supermarket_products')
+      .select('id, supermarket_id')
+      .in('supermarket_id', supermarketIds)
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  const chainOf = new Map(mappings.map((m) => [m.id, m.supermarket_id]));
+
+  // One success row per product and run at most (a success ends the job), so
+  // a chunk of mapping ids stays under the response cap.
+  const successes = await fetchInChunks<{ supermarket_product_id: string }>(
+    mappings.map((m) => m.id),
+    (chunk) =>
+      db
+        .from('job_executions')
+        .select('supermarket_product_id')
+        .in('scrape_run_id', runIds)
+        .in('supermarket_product_id', chunk)
+        .eq('status', 'success'),
+  );
+  for (const row of successes) {
+    const chain = chainOf.get(row.supermarket_product_id);
+    if (!chain) continue;
+    let set = out.get(chain);
+    if (!set) out.set(chain, (set = new Set()));
+    set.add(row.supermarket_product_id);
+  }
+  return out;
+}
+
+/**
+ * Stats for a finalized run. A recovery run only re-scraped some of one
+ * chain's failures, so its totals are the day's: see mergeDayStats.
  */
 export async function loadEffectiveRunStats(runId: string): Promise<RunStats | null> {
   const runStats = await loadRunStats(runId);
   if (!runStats?.isRecovery || !runStats.sourceRunId) return runStats;
 
-  const { data, error } = await db
-    .from('scrape_runs')
-    .select('metadata')
-    .eq('id', runStats.sourceRunId)
-    .maybeSingle();
-  if (error) throw error;
-  const source = readStoredStats(data?.metadata);
+  const family = await loadRunFamily(runId);
+  if (!family || family.root.id === runId) return runStats;
+  runStats.rootRunId = family.root.id;
 
-  runStats.stats = runStats.stats.map((stat) => {
-    const src = source[stat.supermarketId];
-    if (!src) return stat;
-    const succeeded = Math.min(src.total, src.succeeded + stat.succeeded);
-    return { ...stat, total: src.total, succeeded, failed: src.total - succeeded };
-  });
+  const rootStored = readStoredStats(family.root.metadata);
+  const chains = runStats.stats.map((s) => s.supermarketId).filter((id) => rootStored[id]);
+  const withSuccess = await loadMappingsWithSuccess(family.runIds, chains);
+  runStats.stats = mergeDayStats(runStats.stats, rootStored, withSuccess);
   return runStats;
 }
 
 /**
- * Persist per-chain totals on the run (and, for a recovery, on its source run,
- * so the source's history reflects the day's effective outcome).
+ * Persist per-chain totals on the run (and, for a recovery, on the day's run,
+ * so the day's history, the baseline of the "drop" rule, reflects the day's
+ * effective outcome).
  */
 export async function recordRunStats(runStats: RunStats): Promise<void> {
   const targets = [runStats.runId];
-  if (runStats.isRecovery && runStats.sourceRunId) targets.push(runStats.sourceRunId);
+  const dayRunId = runStats.rootRunId ?? runStats.sourceRunId;
+  if (runStats.isRecovery && dayRunId && dayRunId !== runStats.runId) targets.push(dayRunId);
 
   const entries = Object.fromEntries(
     runStats.stats.map((s) => [
@@ -293,7 +357,7 @@ async function loadBaselines(current: RunStats): Promise<Map<string, number | nu
     .limit(BASELINE_LOOKBACK_RUNS);
   if (error) throw error;
 
-  const excluded = new Set([current.runId, current.sourceRunId]);
+  const excluded = new Set([current.runId, current.sourceRunId, current.rootRunId]);
   const ratesByChain = new Map<string, number[]>();
   for (const run of data ?? []) {
     if (excluded.has(run.id as string)) continue;

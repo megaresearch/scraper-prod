@@ -20,15 +20,25 @@
 import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
 import { lookupCatalog } from '../shared/catalog.js';
+import { loadLastKnownRegular } from '../shared/regularHistory.js';
 import type { TaxonomyEntry } from '../shared/taxonomy.js';
+import { normalizeProductLabels } from '../shared/productLabels.js';
 import { ensureMasterProductForEan } from '../instore/resolve.js';
 import { deleteMagazineImages } from './storage.js';
 import {
   buenosAiresDate,
+  choiceFromReviewMark,
   decideTodayWrite,
+  flyerRegularNeedsHistory,
   mapSnapshotPrices,
+  parseRegularChoice,
+  regularChoiceProblem,
+  resolveFlyerRegular,
   snapshotPricesFromOverride,
   type ApprovedOverride,
+  type FlyerRegularOutcome,
+  type MappedSnapshotColumns,
+  type RegularChoice,
   type SnapshotPrices,
 } from './pricing.js';
 
@@ -41,7 +51,7 @@ export function revistaExternalId(productId: string): string {
 
 /** Taxonomy columns mirrored onto `products` for the client export. */
 function taxonomyPatch(tax: TaxonomyEntry): Record<string, unknown> {
-  return {
+  return normalizeProductLabels({
     category: tax.category || null,
     subcategory: tax.subcategory || null,
     manufacturer: tax.manufacturer || null,
@@ -49,7 +59,7 @@ function taxonomyPatch(tax: TaxonomyEntry): Record<string, unknown> {
     format: tax.format || null,
     variety: tax.variety || null,
     description_forms: tax.descriptionForms || null,
-  };
+  });
 }
 
 /**
@@ -219,6 +229,43 @@ export interface EnsureTodaySnapshotArgs {
   rawSource?: 'revista' | 'revista-carry-forward';
   /** When carrying forward, keep a pointer to the source snapshot. */
   fromSnapshotId?: number | null;
+  /** The operator's say on the regular; absent or null: decision 3. */
+  regularChoice?: RegularChoice | null;
+}
+
+/**
+ * Decision 3: a flyer's single price is an offer. Its regular is the last one
+ * known for the product in the chain (30 days), or empty when there is none,
+ * unless the operator decided it in the review. The rule is
+ * {@link resolveFlyerRegular}; this only loads the history it needs.
+ */
+async function applyFlyerRegular(
+  supermarketProductId: string,
+  mapped: MappedSnapshotColumns,
+  choice: RegularChoice | null,
+): Promise<FlyerRegularOutcome> {
+  if (!flyerRegularNeedsHistory(mapped, choice)) {
+    return resolveFlyerRegular({ mapped, history: null, choice });
+  }
+  const sp = await db
+    .from('supermarket_products')
+    .select('product_id, supermarket_id')
+    .eq('id', supermarketProductId)
+    .maybeSingle();
+  if (sp.error) throw sp.error;
+  const history = sp.data
+    ? await loadLastKnownRegular({
+        productId: sp.data.product_id as string,
+        supermarketId: sp.data.supermarket_id as string,
+      })
+    : null;
+  return resolveFlyerRegular({ mapped, history, choice });
+}
+
+/** Refuse a choice that cannot apply to the prices being written. */
+function assertRegularChoice(prices: SnapshotPrices, choice: RegularChoice | null): void {
+  const problem = regularChoiceProblem(mapSnapshotPrices(prices), choice);
+  if (problem) throw new ItemError('invalid', problem);
 }
 
 /**
@@ -229,6 +276,7 @@ export async function ensureTodayRevistaSnapshot(
   args: EnsureTodaySnapshotArgs,
 ): Promise<number> {
   const mapped = mapSnapshotPrices(args.prices);
+  const regular = await applyFlyerRegular(args.supermarketProductId, mapped, args.regularChoice ?? null);
   const today = buenosAiresDate();
   const tierUsed = args.tierUsed ?? 'ai';
   const rawSource = args.rawSource ?? 'revista';
@@ -255,21 +303,21 @@ export async function ensureTodayRevistaSnapshot(
   }
 
   const action = decideTodayWrite(todayId);
-  const rawData: Record<string, unknown> = { source: rawSource };
+  const rawData: Record<string, unknown> = { source: rawSource, ...regular.marks };
   if (args.fromSnapshotId != null) rawData.from_snapshot_id = args.fromSnapshotId;
 
   // scraped_on is set when migration 013 is present; if the column is missing
   // Postgres will error — apply 013 before deploying this writer to prod.
   const columns: Record<string, unknown> = {
     price: mapped.price,
-    list_price: mapped.list_price,
+    list_price: regular.listPrice,
     in_stock: true,
     currency: 'ARS',
     tier_used: tierUsed,
     status: 'ok',
     promotions: mapped.promotions,
     promotion_1: mapped.promotion_1,
-    offer_price_1: mapped.offer_price_1,
+    offer_price_1: regular.offerPrice1,
     raw_data: rawData,
     site_product_name: args.siteProductName,
     scraped_on: today,
@@ -375,6 +423,8 @@ export interface ApproveBody {
   promoPrice?: number | null;
   /** Omit to keep the AI read; pass null or "" to clear. */
   promoText?: string | null;
+  /** The operator's say on the regular; omit or null to let decision 3 decide. */
+  regular?: RegularChoice | null;
   note?: string;
   reviewedBy?: string;
 }
@@ -427,11 +477,14 @@ export async function approveReviewItem(
   if (body.promoText !== undefined) {
     approveOverride.promo_text = body.promoText === '' ? null : body.promoText;
   }
+  if (body.regular !== undefined) approveOverride.regular = body.regular;
+  const regularChoice = approveOverride.regular ?? null;
 
   const prices = snapshotPricesFromOverride(extractedPrices(item), approveOverride);
   if (prices.price == null && prices.promoPrice == null) {
     throw new ItemError('invalid', 'No price to record (neither price nor promo_price).');
   }
+  assertRegularChoice(prices, regularChoice);
 
   const rematch =
     Boolean(body.ean || body.productId) &&
@@ -444,6 +497,7 @@ export async function approveReviewItem(
     prices,
     siteProductName: item.extracted?.name ?? null,
     tierUsed: rematch ? 'manual' : 'ai',
+    regularChoice,
   });
 
   const upd = await db
@@ -480,11 +534,17 @@ export interface ManualAddBody {
   price: number;
   promoPrice?: number;
   promoText?: string;
+  /** The operator's say on the regular, as on approve; omit or null to let decision 3 decide. */
+  regular?: RegularChoice | null;
   note?: string;
   reviewedBy?: string;
 }
 
-/** Manually add a product the AI missed: creates an approved manual item + snapshot. */
+/**
+ * Manually add a product the AI missed: creates an approved manual item +
+ * snapshot. It is approved on the spot, so the operator's say on the regular
+ * comes with it, checked and recorded as on approve.
+ */
 export async function addManualItem(
   magazineId: string,
   supermarketId: string,
@@ -493,16 +553,19 @@ export async function addManualItem(
 ): Promise<ApproveResult> {
   await assertMagazineCarryActive(magazineId);
 
-  const { productId, ean } = await resolveProductForApprove({
-    ean: body.ean,
-    productId: body.productId,
-  });
-
   const prices: SnapshotPrices = {
     price: body.price,
     promoPrice: body.promoPrice ?? null,
     promoText: body.promoText ?? null,
   };
+  // Before resolving the product, which can already create its master.
+  const regularChoice = body.regular ?? null;
+  assertRegularChoice(prices, regularChoice);
+
+  const { productId, ean } = await resolveProductForApprove({
+    ean: body.ean,
+    productId: body.productId,
+  });
 
   const spId = await ensureSupermarketProduct(supermarketId, productId, magazineId);
   const snapshotId = await ensureTodayRevistaSnapshot({
@@ -510,6 +573,7 @@ export async function addManualItem(
     prices,
     siteProductName: null,
     tierUsed: 'manual',
+    regularChoice,
   });
 
   const { data, error } = await db
@@ -535,6 +599,8 @@ export async function addManualItem(
       reason: 'Agregado manualmente por el revisor',
       candidates: [],
       status: 'approved',
+      // Where the review shows the choice back and an edit keeps it.
+      approved_override: regularChoice ? { regular: regularChoice } : null,
       note: body.note ?? null,
       reviewed_by: body.reviewedBy ?? null,
       reviewed_at: new Date().toISOString(),
@@ -565,6 +631,8 @@ export interface UpdateApprovedBody {
   promoPrice?: number | null;
   /** Pass null or "" to clear. */
   promoText?: string | null;
+  /** The operator's say on the regular; null goes back to decision 3, omit to keep. */
+  regular?: RegularChoice | null;
   note?: string | null;
   reviewedBy?: string;
 }
@@ -583,6 +651,7 @@ export async function updateApprovedItem(
     body.price !== undefined ||
     body.promoPrice !== undefined ||
     body.promoText !== undefined ||
+    body.regular !== undefined ||
     body.note !== undefined;
   if (!hasAny) throw new ItemError('invalid', 'Empty body: provide at least one field to update.');
 
@@ -618,6 +687,8 @@ export async function updateApprovedItem(
   if (body.promoText !== undefined) {
     override.promo_text = body.promoText === '' ? null : body.promoText;
   }
+  if (body.regular !== undefined) override.regular = body.regular;
+  const regularChoice = parseRegularChoice(override.regular);
 
   if (rematch) {
     // Undo old approval effects, then re-approve against the new product.
@@ -646,6 +717,7 @@ export async function updateApprovedItem(
       price: override.price ?? item.extracted?.price ?? undefined,
       promoPrice: 'promo_price' in override ? override.promo_price : undefined,
       promoText: 'promo_text' in override ? override.promo_text : undefined,
+      regular: 'regular' in override ? regularChoice : undefined,
       note: body.note ?? undefined,
       reviewedBy: body.reviewedBy,
     });
@@ -655,6 +727,7 @@ export async function updateApprovedItem(
   if (prices.price == null && prices.promoPrice == null) {
     throw new ItemError('invalid', 'No price to record after update.');
   }
+  assertRegularChoice(prices, regularChoice);
 
   const productId = item.proposed_product_id;
   if (!productId) {
@@ -670,6 +743,7 @@ export async function updateApprovedItem(
     prices,
     siteProductName: item.extracted?.name ?? null,
     tierUsed: 'manual',
+    regularChoice,
   });
 
   const upd = await db
@@ -1145,7 +1219,7 @@ async function approvedMappingIdsOnMagazine(magazineId: string): Promise<string[
 }
 
 const TOGGLE_SNAPSHOT_COLS =
-  'id, price, list_price, offer_price_1, promotion_1, site_product_name, scraped_at';
+  'id, price, list_price, offer_price_1, promotion_1, site_product_name, scraped_at, raw_data';
 
 /** Re-emit today's run-less revista snapshot for a mapping from its latest snapshot. */
 async function reEmitTodayFromLatest(spId: string): Promise<boolean> {
@@ -1164,20 +1238,32 @@ async function reEmitTodayFromLatest(spId: string): Promise<boolean> {
     offer_price_1: number | null;
     promotion_1: string | null;
     site_product_name: string | null;
+    raw_data: Record<string, unknown> | null;
   } | null;
   if (!snap || snap.price == null) return false;
 
+  // A regular taken from history was not on the page: re-emit the page's
+  // single price, so the regular is looked up again instead of being carried
+  // forward as if the flyer had shown it.
+  const inferred =
+    snap.raw_data?.regular_from_history != null || snap.raw_data?.regular_missing === true;
+  // The operator's choice rides along, or the re-emit would apply decision 3
+  // to a price he confirmed as the regular.
+  const regularChoice = choiceFromReviewMark(snap.raw_data?.regular_from_review);
   await ensureTodayRevistaSnapshot({
     supermarketProductId: spId,
-    prices: {
-      price: snap.list_price ?? snap.price,
-      promoPrice: snap.offer_price_1,
-      promoText: snap.promotion_1,
-    },
+    prices: inferred
+      ? { price: snap.price, promoPrice: null, promoText: snap.promotion_1 }
+      : {
+          price: snap.list_price ?? snap.price,
+          promoPrice: snap.offer_price_1,
+          promoText: snap.promotion_1,
+        },
     siteProductName: snap.site_product_name,
     tierUsed: 'ai',
     rawSource: 'revista-carry-forward',
     fromSnapshotId: snap.id,
+    regularChoice,
   });
   return true;
 }

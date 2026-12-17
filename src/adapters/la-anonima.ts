@@ -58,11 +58,23 @@
  * code (e.g. 9 de Julio = 260) is NOT necessarily super-enabled — 260 home-
  * redirects; only fulfilling branches resolve a super PDP.
  *
- * Stale-id healing: La Anónima periodically REPLACES a product's `art_<id>`
- * while the EAN stays constant. The old PDP then 302s to the homepage from EVERY
- * sucursal, so once the full sweep still home-redirects we report
- * `product_not_found` and `scripts/rediscover-products.ts` re-resolves the EAN to
- * the new article and re-maps the row in place.
+ * Hidden articles (2026-12): the site hides an article that a sucursal does not
+ * offer by redirecting its PDP to the homepage, while `/buscar/<ean>` keeps
+ * listing it with a price and the cart button. The scraper then moves to the
+ * next sucursal (e.g. art_2608091 went from 179 to 182 when 179 stopped serving
+ * it). From September to mid December, 127 of the 145 articles that
+ * home-redirected in every sucursal later came back with a price under the SAME
+ * art id, and none came back under a new one. So a home redirect in every
+ * sucursal is `region_unavailable` (the article exists, nowhere we look offers
+ * it; out of stock or delisted can't be told apart), never `product_not_found`.
+ * A 404 is still `product_not_found`. The search card can't settle it: its
+ * `data-stock` is a count for listed stock but a sentinel (-999, -1) for these
+ * articles, and the page that would confirm it is the hidden PDP.
+ *
+ * Stale-id healing: La Anónima may also REPLACE a product's `art_<id>` while the
+ * EAN stays constant (the old PDP then home-redirects everywhere too).
+ * `scripts/rediscover-products.ts` re-resolves the EAN of rows failing with
+ * `region_unavailable` (one of its default stale types) and re-maps them in place.
  */
 
 import { fetch as undiciFetch } from 'undici';
@@ -170,17 +182,49 @@ function buildSucursalAttempts(): string[] {
 const DISCOVERY_COOKIE = buildSucursalCookie(PRIMARY_SUCURSAL);
 
 /**
- * Errors a different sucursal might fix: a home-redirect (product_not_found),
- * a missing price, or a missing JSON-LD block can all be branch-specific.
+ * Errors a different sucursal might fix: a home-redirect (region_unavailable),
+ * a 404, a missing price, or a missing JSON-LD block can all be branch-specific.
  * Network/WAF/rate-limit failures are NOT swept (retrying other branches would
  * just hammer the same blocked egress).
  */
 function isSucursalRecoverable(type: ScrapeError['type']): boolean {
   return (
+    type === 'region_unavailable' ||
     type === 'product_not_found' ||
     type === 'price_missing' ||
     type === 'selector_failed'
   );
+}
+
+// When no sucursal served a price, the error reported for the product. A page
+// we could not read outranks the others (it is a load failure, and the article
+// may be there); a listing without a price outranks a hidden article; a 404
+// everywhere is the only "does not exist".
+const SWEEP_ERROR_RANK: Partial<Record<ScrapeError['type'], number>> = {
+  selector_failed: 0,
+  price_missing: 1,
+  region_unavailable: 2,
+  product_not_found: 3,
+};
+
+/**
+ * The error to report after the sucursal sweep found no price. Pure, for tests.
+ * When every sucursal hid the article, the message says so in one line.
+ */
+export function laAnonimaSweepError(errors: ScrapeError[], url: string): ScrapeError {
+  const rank = (e: ScrapeError): number => SWEEP_ERROR_RANK[e.type] ?? 99;
+  const worst = [...errors].sort((a, b) => rank(a) - rank(b))[0];
+  if (!worst) {
+    return new ScrapeError('unknown', `La Anónima sucursal sweep tried no sucursal for ${url}`);
+  }
+  if (worst.type === 'region_unavailable' && errors.every((e) => e.type === 'region_unavailable')) {
+    return new ScrapeError(
+      'region_unavailable',
+      `La Anónima redirected ${url} to the homepage in all ${errors.length} super sucursales ` +
+        '(the site hides the article there: out of stock or delisted)',
+    );
+  }
+  return worst;
 }
 
 /** A result is "usable" only when it has a real, in-stock price. */
@@ -350,16 +394,15 @@ async function fetchLaAnonimaHtml(
         });
       }
 
-      // A dead/replaced article id (or one not carried in the egress IP's
-      // sucursal) 302s to the homepage. Detect that here — a 200 at the site
-      // root for a non-root request — and surface it as product_not_found so the
-      // re-discovery healer can re-resolve the EAN to the current article.
+      // An article this sucursal does not offer 301s to the homepage (see the
+      // header: it is hidden, not gone). Detect that here — a 200 at the site
+      // root for a non-root request — so the sweep tries the next sucursal.
       // (searchByEan calls this too, but it swallows all errors and returns
       // null, so this is safe.)
       if (isHomeRedirect(url, res.url)) {
         throw new ScrapeError(
-          'product_not_found',
-          `La Anónima redirected ${url} to the homepage (article delisted or not in this sucursal)`,
+          'region_unavailable',
+          `La Anónima redirected ${url} to the homepage (article hidden in this sucursal)`,
         );
       }
       // Read the body BEFORE `finally` closes a fresh agent's sockets.
@@ -571,13 +614,12 @@ export const laAnonimaAdapter: SupermarketAdapter = {
     // when a branch carried it (the "shows OOS but I find it in a sucursal"
     // bug). So we sweep every branch for stock and only fall back to an
     // out-of-stock result (keeping the primary's, for price continuity) when no
-    // branch has any. If nothing parses, the last error propagates (a real
-    // product_not_found once every branch home-redirects) so the re-discovery
-    // healer can re-resolve the EAN.
+    // branch has any. If nothing parses, `laAnonimaSweepError` picks the error:
+    // region_unavailable when every branch hid the article.
     const attempts = buildSucursalAttempts();
     let fallbackResult: ScrapeResult | undefined; // parsed but out of stock
     let fallbackSucursal: number | 'ip-default' = 'ip-default';
-    let lastError: unknown;
+    const sweepErrors: ScrapeError[] = [];
     for (let i = 0; i < attempts.length; i++) {
       const cookie = attempts[i];
       const sucursal = sucursalOfCookie(cookie);
@@ -606,16 +648,16 @@ export const laAnonimaAdapter: SupermarketAdapter = {
         }
       } catch (err) {
         if (err instanceof ScrapeError && isSucursalRecoverable(err.type)) {
-          lastError = err;
+          sweepErrors.push(err);
           continue;
         }
         throw err; // network / WAF / rate-limit / server error — don't sweep
       }
     }
     // No branch had stock: return an out-of-stock result if any branch had a
-    // price (price continuity), else propagate the last recoverable error.
+    // price (price continuity), else report what the branches said.
     if (fallbackResult) return tagSucursal(fallbackResult, fallbackSucursal);
-    throw lastError;
+    throw laAnonimaSweepError(sweepErrors, ctx.externalUrl);
   },
 };
 

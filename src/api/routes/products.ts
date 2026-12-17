@@ -20,6 +20,7 @@ import { paginated, success } from '../lib/envelope.js';
 import { parseBody, parseQuery, PaginationQuery } from '../lib/parseQuery.js';
 import { buildEanIndex, suggestEansFromIndex } from '../../discovery/eanMatch.js';
 import { catalogWarningFor, type CatalogWarning } from '../../ingest/catalogWarning.js';
+import type { DuplicateWebMappingWarning } from '../../ingest/webMapping.js';
 
 export const productsRouter = Router();
 
@@ -27,6 +28,28 @@ export const productsRouter = Router();
  *  case (every URL is new + scrapeImmediately) finishes well under any
  *  proxy timeout. Frontend should chunk inputs longer than this. */
 const BULK_IMPORT_MAX_URLS = 25;
+
+/** API shape of a DuplicateWebMappingWarning. */
+interface MappingWarningResponse {
+  code: DuplicateWebMappingWarning['code'];
+  message: string;
+  existing: { supermarket_product_id: string; external_id: string; external_url: string | null };
+  attempted: { external_id: string; external_url: string };
+}
+
+function mappingWarningToResponse(w: DuplicateWebMappingWarning | undefined): MappingWarningResponse | null {
+  if (!w) return null;
+  return {
+    code: w.code,
+    message: w.message,
+    existing: {
+      supermarket_product_id: w.existing.supermarketProductId,
+      external_id: w.existing.externalId,
+      external_url: w.existing.externalUrl,
+    },
+    attempted: { external_id: w.attempted.externalId, external_url: w.attempted.externalUrl },
+  };
+}
 
 /**
  * Map an internal IngestResult to the snake_case shape returned by the
@@ -45,6 +68,7 @@ function ingestResultToResponse(
   already_existed: boolean;
   scrape: { status: 'success' | 'failed' | 'retry_scheduled' } | null;
   catalog_warning: CatalogWarning | null;
+  mapping_warning: MappingWarningResponse | null;
 } {
   return {
     url: r.url,
@@ -55,6 +79,7 @@ function ingestResultToResponse(
     already_existed: r.alreadyExisted,
     scrape: r.scrape ? { status: r.scrape.status } : null,
     catalog_warning: catalogWarning,
+    mapping_warning: mappingWarningToResponse(r.mappingWarning),
   };
 }
 

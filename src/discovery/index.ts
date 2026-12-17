@@ -19,6 +19,7 @@ import { getCatalogEans } from '../shared/catalog.js';
 import { ingestUrl } from '../ingest/index.js';
 import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
+import type { DuplicateWebMappingWarning } from '../ingest/webMapping.js';
 
 /** Outcome of discovering one EAN at one supermarket. */
 export type DiscoverResultKind =
@@ -34,6 +35,11 @@ export interface DiscoverOutcome {
   result: DiscoverResultKind;
   url?: string;
   error?: string;
+  /**
+   * The product already had an active web mapping at this chain under another
+   * URL: nothing was created (result 'existed'), and this names both.
+   */
+  mappingWarning?: DuplicateWebMappingWarning;
 }
 
 const INGEST_MAX_RETRIES = 3;
@@ -63,9 +69,15 @@ export async function discoverEanAtSupermarket(
     const found = await adapter.searchByEan(ean);
     if (!found) return { ean, supermarketId, result: 'not_found' };
 
-    const ingested = await ingestWithRetry(found.url, found.externalId, ean);
-    log.info({ url: found.url, result: ingested }, 'discovery matched product');
-    return { ean, supermarketId, result: ingested, url: found.url };
+    const { result, mappingWarning } = await ingestWithRetry(found.url, found.externalId, ean);
+    log.info({ url: found.url, result }, 'discovery matched product');
+    return {
+      ean,
+      supermarketId,
+      result,
+      url: found.url,
+      ...(mappingWarning ? { mappingWarning } : {}),
+    };
   } catch (err) {
     const message = (err as Error).message;
     log.warn({ err: message }, 'discovery failed');
@@ -193,7 +205,7 @@ async function ingestWithRetry(
   url: string,
   externalId: string | undefined,
   ean: string,
-): Promise<'ingested' | 'existed' | 'error'> {
+): Promise<{ result: 'ingested' | 'existed' | 'error'; mappingWarning?: DuplicateWebMappingWarning }> {
   for (let attempt = 1; attempt <= INGEST_MAX_RETRIES; attempt++) {
     try {
       const ingested = await ingestUrl(url, {
@@ -203,7 +215,10 @@ async function ingestWithRetry(
         ean,
         mappingSource: 'discover',
       });
-      return ingested.alreadyExisted ? 'existed' : 'ingested';
+      return {
+        result: ingested.alreadyExisted ? 'existed' : 'ingested',
+        mappingWarning: ingested.mappingWarning,
+      };
     } catch (err) {
       const msg = (err as Error).message;
       const is429 = msg.includes('429') || msg.toLowerCase().includes('rate');
@@ -216,7 +231,7 @@ async function ingestWithRetry(
       throw err;
     }
   }
-  return 'error';
+  return { result: 'error' };
 }
 
 function sleep(ms: number): Promise<void> {

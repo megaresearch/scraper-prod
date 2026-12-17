@@ -79,6 +79,16 @@ X-API-Key: 693385619c033a55f022b6932b30b709db1b0c7388e57cc3a09ec1c6da73cbd6
 
 Keys are issued out-of-band by the API operator. Each consumer (e.g., frontend, internal tool, partner) gets its own key. Keys are not OAuth tokens — they don't expire and don't refresh. Rotate them by issuing a new one and disabling the old one.
 
+### Scoped keys
+
+A key without scopes has full access. A key created with `--scope=<scope>` (`npm run apikey:create -- <name> --scope=<scope>`, repeatable) reaches only what its scopes allow and gets `403 FORBIDDEN` everywhere else. The scopes live in `api_keys.scopes` and their rules in `SCOPE_PREFIXES` (`src/api/middleware/auth.ts`); the create script rejects any other name.
+
+| Scope | Reaches | Used by |
+|---|---|---|
+| `in-store` | Every method under `/v1/in-store/*` (the review endpoints there still require a full-access key) | The in-store app (`instore-app` key) |
+| `promos` | Every method under `/v1/promos/*` — and `/v1/promos/*` rejects keys without it | The promotions dashboard (`promos-dashboard` key) |
+| `client-pricing` | Only `GET /v1/data/pricing`, with any query string. Not `/v1/data/export` nor any other route, and no other method on `/pricing` | The pricing client's integration (`docs/API_PRICING_CLIENTE.md`) |
+
 If a request lacks a valid key:
 
 ```json
@@ -266,8 +276,13 @@ export type AlertType =
   | 'auth_required'
   | 'product_not_found'
   | 'price_missing'
-  | 'price_anomaly'
-  | 'stock_change';
+  | 'price_anomaly'             // monitoring: "Precios basura"
+  | 'data_quality'              // monitoring: every other rule (see Monitoring)
+  | 'stock_change'
+  | 'revista_review'            // magazines: a new flyer was read and waits for review
+  | 'revista_failed'            // magazines: a flyer could not be processed
+  | 'revista_disabled'          // magazines: the daily check will not run (missing config)
+  | 'revista_stuck';            // magazines: flyers stuck processing
 
 export type PromotionType =
   | 'discount'
@@ -346,6 +361,18 @@ export interface IngestResult {
   already_existed: boolean;              // true => idempotent re-add
   scrape: { status: 'success' | 'failed' | 'retry_scheduled' } | null;
   catalog_warning: CatalogWarning | null; // null => product has a catalog EAN (labels will fill)
+  mapping_warning: MappingWarning | null; // null => the URL is (or already was) this product's mapping
+}
+
+export interface MappingWarning {
+  code: 'duplicate_web_mapping';
+  message: string;
+  existing: {                            // the active web mapping that stays (also the ids above)
+    supermarket_product_id: string;
+    external_id: string;
+    external_url: string | null;
+  };
+  attempted: { external_id: string; external_url: string }; // what was NOT mapped
 }
 
 export interface CatalogWarning {
@@ -512,7 +539,8 @@ export const api = {
     ),
   listSupermarkets: () =>
     request<ApiSuccess<Supermarket[]>>(`/supermarkets`),
-  listAlerts: (q: { status?: AlertStatus; severity?: AlertSeverity } = {}) =>
+  // type: one AlertType or a comma list, e.g. 'data_quality,price_anomaly'
+  listAlerts: (q: { status?: AlertStatus; severity?: AlertSeverity; type?: string } = {}) =>
     request<ApiPaginated<Alert>>(
       `/alerts?${new URLSearchParams(q as Record<string, string>)}`,
     ),
@@ -646,7 +674,8 @@ The endpoint is **idempotent**: re-posting an already-imported URL returns `alre
     "external_id": "00012345-00012345-200",
     "already_existed": false,
     "scrape": null,
-    "catalog_warning": null
+    "catalog_warning": null,
+    "mapping_warning": null
   },
   "meta": { "ts": "..." }
 }
@@ -664,6 +693,24 @@ When `scrape_immediately: true`, the `scrape` field is an object like `{ "status
   "suggestions": [
     { "ean": "7793253003791", "score": 0.857, "confidence": "high", "description": "LAVANDINAS GEL AYUDÍN 700 ORIGINAL" }
   ]
+}
+```
+
+`mapping_warning` is set when the product (same master, matched by EAN) **already has an active web mapping at that chain** under another URL or SKU. A product has at most one active web mapping per chain, so no second mapping is created: the response is a `200` with `already_existed: true`, the ids describe the existing mapping, `scrape` is `null` even with `scrape_immediately: true`, and `mapping_warning` carries both URLs so the UI can show which one is kept. In-store (`instore-…`) and flyer (`revista-…`) mappings do not count. A paused web mapping does not block a new one. Example:
+
+```json
+"mapping_warning": {
+  "code": "duplicate_web_mapping",
+  "message": "This product already has an active web mapping at coto (https://www.cotodigital.com.ar/.../R-00012345-00012345-200); no second mapping was created.",
+  "existing": {
+    "supermarket_product_id": "8e9bcc71-...",
+    "external_id": "00012345-00012345-200",
+    "external_url": "https://www.cotodigital.com.ar/.../R-00012345-00012345-200"
+  },
+  "attempted": {
+    "external_id": "00067890-00067890-200",
+    "external_url": "https://www.cotodigital.com.ar/.../R-00067890-00067890-200"
+  }
 }
 ```
 
@@ -718,7 +765,8 @@ URLs are **deduped** within the request and processed **sequentially** so we res
         "external_id": "...",
         "already_existed": false,
         "scrape": null,
-        "catalog_warning": null
+        "catalog_warning": null,
+        "mapping_warning": null
       }
     ],
     "failures": [
@@ -729,7 +777,7 @@ URLs are **deduped** within the request and processed **sequentially** so we res
 }
 ```
 
-`results` contains every URL that *registered successfully* (whether new or already existed), each with its own `catalog_warning` (same meaning as on the single-URL endpoint). `failures` holds the rejects with the underlying error message.
+`results` contains every URL that *registered successfully* (whether new or already existed), each with its own `catalog_warning` and `mapping_warning` (same meaning as on the single-URL endpoint). A URL with a `mapping_warning` counts as `skipped`: nothing new was mapped. `failures` holds the rejects with the underlying error message.
 
 #### Errors
 
@@ -984,6 +1032,7 @@ Manage a single product-at-a-supermarket. Full shapes + UI workflows:
 Body may set `is_active` and/or `ean` (at least one required):
 - `{ "is_active": false }` — pause scraping (reversible; price history kept). `true` resumes.
 - `{ "ean": "7791234567890" }` — **bind an EAN**: re-points the mapping to the canonical master for that EAN, fills general columns from the catalog taxonomy, and drops the orphan blank master. Price history preserved. Response includes an `ean_binding` summary. Use to heal EAN-less products (blank `Categoria`/`Marca`/`EAN` in the export).
+- **409 `duplicate_web_mapping`**: once migration 042 is applied, a product has at most one active web mapping per chain. Resuming a web mapping while another one of the product is active at that chain, or binding an active web mapping to an EAN whose product already has one there, answers 409 (the details name the active mapping when known). Pause one of the two first. In-store and flyer mappings are not counted.
 
 ### `GET /v1/products/missing-ean`
 
@@ -1009,7 +1058,7 @@ Runtime-editable supplement to the built-in EAN catalog. Full shapes:
 **`docs/PRODUCT_MANAGEMENT_API.md`**.
 
 - `GET /v1/catalog/eans?source=all|extra|builtin&search=&category=` — list the catalog. `source=extra` (default) keeps the original raw-rows contract; `builtin`/`all` return the normalized union view (each entry tagged `builtin` + `created_at`, plus `{ total, builtin, extra }` counts in `meta`). Powers the EAN picker / Catálogo browse.
-- `POST /v1/catalog/eans` — add a new official EAN (`{ ean, descriptionForms, ... , auto_discover? }`). With `auto_discover: true`, returns a `discovery` job handle.
+- `POST /v1/catalog/eans` — add a new official EAN (`{ ean, descriptionForms, ... , auto_discover? }`). With `auto_discover: true`, returns a `discovery` job handle. `brand` and `category` are stored spelled as the base listing does (see "Brand and category spelling" in `docs/PRODUCT_MANAGEMENT.md`), and the response returns them that way.
 - `DELETE /v1/catalog/eans/:ean` — remove a runtime-added EAN (built-in EANs are immutable).
 
 ---
@@ -1090,6 +1139,13 @@ Poll a job: `{ jobId, scope, status, progress, chains, results, failedReason }` 
 `status ∈ queued|running|completed|failed`. `?summary=1` returns `results: []`
 and keeps `chains` for sweeps. If Redis has already dropped the job, the
 persisted summary is returned with `results: []`.
+
+A result with `result: "existed"` may carry `mappingWarning`: the URL found
+belongs to a product that already has an active web mapping at that chain under
+another URL, so no second mapping was created. Same content as `mapping_warning`
+on `POST /v1/products`, in camelCase (`existing.supermarketProductId`,
+`existing.externalId`, `existing.externalUrl`, `attempted.externalId`,
+`attempted.externalUrl`).
 
 > `GET /v1/data/coverage` (detail mode) now also returns a `paused` count and a
 > per-product `active` flag. See `docs/COVERAGE_API_GUIDE.md`.
@@ -1321,6 +1377,12 @@ If nothing matches, `retry_run_id` is `null` and `total_enqueued` is `0`.
 Coverage summary + the unresolved **gap list** for the daily-review screen. A gap
 is a product that failed and was not fixed by a re-run or a manual price.
 
+The review is of a **day**: the day's run plus every recovery under it, at any
+depth (a recovery of a recovery counts). `:id` may be the day's run or any of its
+recoveries; `run` is always the day's run. A gap is resolved only by a row of that
+same UTC day (a recovery that finished the next day does not resolve it) or by a
+marker of the run.
+
 #### Response — 200
 
 ```json
@@ -1328,6 +1390,7 @@ is a product that failed and was not fixed by a re-run or a manual price.
   "data": {
     "run": { "id": "...", "status": "completed", "review_status": "pending_review",
              "started_at": "...", "finished_at": "...", "total_jobs": 200, "published_at": null },
+    "day": "2026-05-06",
     "coverage": { "expected": 200, "succeeded": 196, "resolved_by_fix": 1, "gaps": 3, "coveragePct": 98.5 },
     "bySupermarket": [
       { "supermarket_id": "carrefour", "total": 50, "succeeded": 48, "failed": 2, "gaps": 1 }
@@ -1335,7 +1398,8 @@ is a product that failed and was not fixed by a re-run or a manual price.
     "gaps": [
       { "supermarket_product_id": "...", "supermarket_id": "carrefour", "ean": "...",
         "name": "...", "external_url": "...", "error_type": "selector_failed",
-        "error_message": "...", "lifecycle_status": "active", "resolved_status": "scrape_failed" }
+        "error_message": "...", "error_kind": "load",
+        "lifecycle_status": "active", "resolved_status": "scrape_failed" }
     ],
     "recovery_run_ids": ["..."],
     "revistas": {
@@ -1352,7 +1416,18 @@ is a product that failed and was not fixed by a re-run or a manual price.
 }
 ```
 
-`resolved_status` is the marker status the gap would get if published as-is.
+- `day` — the UTC day the run publishes (`YYYY-MM-DD`).
+- `error_type` / `error_message` — the product's **last failed attempt of the
+  day**, in the run or any recovery.
+- `error_kind` — `"content"` when the page said something about the product
+  (`product_not_found`, `region_unavailable`, `price_missing`); `"load"` for every
+  other failure (network, block, login, server error, page that changed, no type).
+  The list lives in `CONTENT_ERROR_TYPES` (`src/shared/errors.ts`).
+- `resolved_status` — the marker status the gap would get if published as-is. A
+  load failure is always `scrape_failed` (hidden from the client), whatever the
+  mapping's lifecycle. Only a content error takes the lifecycle (`out_of_stock` /
+  `delisted`), and `product_not_found` without a lifecycle becomes `not_found`.
+- `recovery_run_ids` — every recovery under the run, at any depth, oldest first.
 
 **`revistas`** is an informational side-panel for magazine-sourced chains. They
 have no scrape jobs and write run-less snapshots, so they're **not** part of
@@ -1436,9 +1511,12 @@ snapshot carried promotions. `date` is `null` (and
 
 ### `POST /v1/runs/:id/publish`
 
-Reconcile remaining gaps (insert one no-price marker row each) and flip the run —
-plus any recovery runs spawned from it — to `published`, making the day visible in
-the client `client_base` feed. Idempotent: re-publishing only fills new gaps.
+Reconcile remaining gaps (insert one no-price marker row each) and flip the day's
+run — plus every recovery under it, at any depth — to `published`, making the day
+visible in the client `client_base` feed. `:id` may be the day's run or any of its
+recoveries: the whole day is published. Idempotent: re-publishing only fills new
+gaps and publishes the recoveries that finished after the first publish. Markers
+are dated on the run's day, not on the day of the publish.
 
 #### Body
 
@@ -1455,11 +1533,14 @@ hidden from the client).
 
 ```json
 {
-  "data": { "published": true, "markers_inserted": 3,
+  "data": { "published": true, "root_run_id": "...", "markers_inserted": 3,
             "published_run_ids": ["...", "..."], "published_at": "..." },
   "meta": { "ts": "..." }
 }
 ```
+
+`root_run_id` is the day's run (equal to `:id` unless `:id` was a recovery).
+`published_run_ids` lists the day's run and every recovery under it.
 
 ---
 
@@ -1480,13 +1561,159 @@ Mark specific products in this run with a no-price, real-world status.
 
 `status` ∈ `{ "out_of_stock", "not_found", "delisted" }`. When `set_lifecycle` is
 true and `status` is `out_of_stock`/`delisted`, the product's mapping lifecycle is
-pinned so future runs auto-emit the same marker.
+pinned so future gaps **with a content error** get the same marker (a load failure
+stays `scrape_failed`). The lifecycle goes back to `active` by itself when a later
+run scrapes a price for the product.
+
+Each marker is dated on the run's day (not on the day of the flag) and keeps, in
+`raw_data`, the `error_type` and a short `error_message` (≤ 200 chars) of the
+product's last failed attempt of the day, in the run or any recovery under it,
+looked up server-side. The body does not change.
 
 #### Response — 200
 
 ```json
 { "data": { "inserted": 2, "lifecycle_updated": 2 }, "meta": { "ts": "..." } }
 ```
+
+---
+
+## Price history
+
+Operator panel for the **historia de precios** view: the daily series of every
+product in every chain **as the client receives it**, with the price rules of
+[`src/shared/priceRules.ts`](./src/shared/priceRules.ts) marked on each day. Like
+`GET /v1/runs/:id/price-outliers` it is panel-only: it lives outside `/v1/data`,
+so a client-scoped key never reaches it.
+
+### `GET /v1/price-history`
+
+Reads the `client_base` view (all sources: web, magazine and in-store, after
+decisions 3 and 4) one day per query, plus the `raw_data` marks the view doesn't
+expose (`source`, `regular_from_history`, `regular_missing`) from
+`price_snapshots`. Every query is bounded to one day; the window is at most 90
+days and never starts before the client data floor (`2026-07-31`).
+
+A **series** is one product (EAN) in one chain and zone, the client's row key.
+When a chain has several rows for the same day and zone, the in-store row wins
+(decision 4), then the latest one; `rows` says how many there were. Visits in
+other zones (Maxi Consumo in Moreno, for example) are their own series, so a
+visit day doesn't read as a jump of the web series.
+
+**Rules** (the thresholds below are the starting values; the ones in use are
+the monitoring's, editable from the panel with
+[`PUT /v1/monitor/settings/prices`](#put-v1monitorsettingskey) and echoed in
+`meta.rules.options`, so the screen and the monitoring always mark the same):
+
+| Rule                         | Fires when                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `regular_jump`               | The regular moves **more than `jumpPct`** (20%) against the previous day with a regular, up or down (decision 6). |
+| `regular_drop_without_offer` | The regular drops **more than `dropPct`** (10%) and the day has no struck price, offer or product promotion: the source may have dropped the struck price. |
+| `regular_inferred`           | The regular was carried from days back (`regular_from_history`) or left empty (`regular_missing`), decision 3.      |
+| `offer_not_below_regular`    | An offer column is equal to or above the regular.                                                                  |
+| `far_from_peers`             | The price is **`peerDeviationPct` or more** (50%) away from the median of the other chains of the same channel family (SPM/MAY) that day, with at least `minPeers` (2) other chains. |
+
+The 3 days before `from` are evaluated too, so the first day of the window can
+show a jump; only flags inside the window are returned. The whole window is
+computed once and cached for 10 minutes, per window and thresholds: changing
+filters or pages is served from memory, and a threshold changed from the panel
+applies on the next request. Against a full local dump, a cold 30-day window takes about 5.5 s
+and a 90-day one about 14.5 s with migration 045's index on `scraped_at`
+(about 7.5 s and 24.5 s without it); cached requests take a few milliseconds.
+
+#### Query
+
+| Param         | Default            | Meaning                                                                  |
+| ------------- | ------------------ | ------------------------------------------------------------------------ |
+| `days`        | `30`               | Days in the window, ending on `to` (1–90).                               |
+| `to`          | today (Buenos Aires) | Last day of the window, `YYYY-MM-DD`.                                  |
+| `supermarket` | —                  | Comma-separated chain ids (`maxi-carrefour,coto`).                       |
+| `category`    | —                  | Exact category, case- and accent-insensitive.                            |
+| `source`      | —                  | `web`, `revista` or `instore`: series with at least one day from it.     |
+| `search`      | —                  | Words that must all appear in the product name, brand or EAN.            |
+| `ean`         | —                  | Exact EAN (8–14 digits).                                                 |
+| `product_id`  | —                  | Master product id, for links from other screens (with `supermarket`, one series per zone). |
+| `flagged`     | `false`            | `true` keeps only series with at least one flag in the window.           |
+| `rule`        | —                  | Keeps only series flagged by this rule.                                  |
+| `page`, `limit` | `1`, `50`        | Pagination over series (`limit` ≤ 200).                                  |
+
+Series are sorted with the flagged ones first (most recent flag first), then by
+product name, chain and zone. `meta.summary` counts the series that match the
+chain/category/source/search filters, before `flagged` and `rule`, so the
+screen can show how many are flagged; `meta.facets` lists every chain and
+category in the window for the filter selects.
+
+#### Response — 200
+
+Each point is one day as the client receives it (`regular` is `Precio_Regular`,
+`offer` is `Precio_c_Oferta_1`). Each flag carries the value that fired it, the
+reference it was compared with (`reference`, `reference_date`), the change in
+percent and a sentence for the screen. See
+[`examples/api/price-history.json`](./examples/api/price-history.json).
+
+```json
+{
+  "data": [
+    {
+      "key": "maxi-carrefour|7790000000017|CAPITAL Y GBA",
+      "supermarket_id": "maxi-carrefour",
+      "cadena": "MAXI CARREFOUR",
+      "canal": "MAY NACIONAL",
+      "zone": "CAPITAL Y GBA",
+      "ean": "7790000000017",
+      "product_id": "7c1e2a40-0000-4000-8000-000000000017",
+      "product_name": "Desodorante de ambiente en aerosol 360 ml",
+      "category": "AERO",
+      "brand": "POETT",
+      "url": "https://comerciante.carrefour.com.ar/producto/ejemplo",
+      "sources": ["web"],
+      "points": [
+        {
+          "date": "2026-10-30", "estado": "Disponible",
+          "regular": 3229, "offer": 2199, "offer2": null, "lowest": 2199,
+          "promotion_1": "Folleto Maxi", "promotion_2": null,
+          "source": "web", "zone": "CAPITAL Y GBA",
+          "regular_from_history": true, "regular_missing": false, "rows": 1
+        }
+      ],
+      "flags": [
+        {
+          "rule": "regular_inferred",
+          "date": "2026-10-30",
+          "value": 3229,
+          "reference": 2199,
+          "change_pct": -31.9,
+          "reference_date": "2026-10-29",
+          "detail": { "kind": "from_history", "reason": "offer_badge", "daysBack": 1 },
+          "message": "La fuente mostró solo la oferta ($2.199): el regular $3.229 es el del 29/10."
+        }
+      ],
+      "last_flag_date": "2026-10-30"
+    }
+  ],
+  "pagination": { "page": 1, "limit": 50, "total": 1, "totalPages": 1 },
+  "meta": {
+    "ts": "...",
+    "window": { "from": "2026-10-29", "to": "2026-10-31", "days": 3 },
+    "rules": {
+      "version": 1,
+      "options": { "jumpPct": 20, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 },
+      "labels": { "regular_jump": "Salto del regular", "...": "..." }
+    },
+    "summary": {
+      "series": 1, "flagged_series": 1,
+      "by_rule": { "regular_jump": 0, "regular_drop_without_offer": 0, "regular_inferred": 1, "offer_not_below_regular": 0, "far_from_peers": 0 }
+    },
+    "facets": {
+      "supermarkets": [{ "id": "maxi-carrefour", "cadena": "MAXI CARREFOUR", "canal": "MAY NACIONAL", "series": 1 }],
+      "categories": [{ "name": "AERO", "series": 1 }]
+    }
+  }
+}
+```
+
+`400 INVALID_REQUEST` for `days` outside 1–90, a malformed `to` or an unknown
+`rule`.
 
 ---
 
@@ -1503,6 +1730,12 @@ Set a product's durable lifecycle at a chain, independent of any run.
 ```
 
 `lifecycle_status` ∈ `{ "active", "out_of_stock", "delisted" }`.
+
+The lifecycle only colors a gap whose error is a content error (see
+`GET /v1/runs/:id/review`). When a run scrapes a price for a product in
+`out_of_stock` or `delisted` after `lifecycle_changed_at`, finalizing the run puts
+the lifecycle back to `active`, with a note `Automático: la corrida <id> trajo
+precio`.
 
 #### Response — 200
 
@@ -1537,6 +1770,7 @@ List alerts.
 | `status` | `"open"` \| `"acknowledged"` \| `"resolved"` | |
 | `severity` | `"info"` \| `"warning"` \| `"critical"` | |
 | `supermarket` | string | Filter by supermarket id |
+| `type` | `AlertType`, or a comma list of them | Keep alerts of these types, e.g. `data_quality,price_anomaly` for every monitoring alert. Values are the [alert types](#alert-types) (`AlertType`, legacy ones included); an unknown one is a `400 INVALID_REQUEST` |
 
 #### Response — 200 (paginated)
 
@@ -1607,8 +1841,10 @@ List alerts.
 | `supermarket_degraded`, `supermarket_unstable`, `selector_broken`, `rate_limited`, `auth_required` | Legacy per-run alerts, no longer emitted (historical rows only) |
 | `product_not_found` | Individual product gone (HTTP 404) |
 | `price_missing` | Page loaded but price couldn't be parsed |
-| `price_anomaly` | Price changed >50% overnight *(reserved, not yet emitted)* |
+| `price_anomaly` | Monitoring rule "Precios basura": many prices of a chain rewritten as out of stock by the anomaly cleanup (`monitor:price_garbage:<chain>`) |
+| `data_quality` | Any other monitoring rule: one alert per rule and chain (`monitor:<rule>:<chain>`, `all` when not about one chain), resolved when its findings resolve or are dismissed. See [Monitoring](#monitoring) |
 | `stock_change` | Stock status flipped *(reserved, not yet emitted)* |
+| `revista_review`, `revista_failed`, `revista_disabled`, `revista_stuck` | Magazines: a new flyer was read and waits for review; a flyer could not be processed; the daily check will not run (missing config); flyers stuck processing |
 
 ---
 
@@ -1633,6 +1869,205 @@ The full updated alert (same shape as list items above). `resolved_at` is set au
 #### Errors
 - `400 INVALID_REQUEST` — `status` not in `{ "acknowledged", "resolved" }`
 - `404 NOT_FOUND`
+
+---
+
+## Monitoring
+
+Data-quality findings of the monitoring (`src/monitor/`, rules in [`docs/MONITOREO.md`](./docs/MONITOREO.md)), for the "Controles del día" box in Publicación. A pass runs when each run closes and again before the client's 10:30 extraction; each finding is one rule × chain × subject (usually a product) and lives across days: `first_day`…`last_day`, `days_count`. Statuses: `open`, `dismissed` ("Está bien": still found, no longer notifies) and `resolved` (the rule stopped finding it). Full-access keys only (scoped keys are rejected by their prefix).
+
+The price thresholds are not fixed in the code: they live in the database (`monitor_settings`) and are changed from the panel with [`PUT /v1/monitor/settings/prices`](#put-v1monitorsettingskey). Every pass and every price history request reads them, so `rules_version` and the rule descriptions below quote the thresholds in use.
+
+### `GET /v1/monitor/findings`
+
+The findings present on a day (`first_day ≤ day ≤ last_day`), with their current status, grouped by rule in the rules' order. In each group the day's new findings come first.
+
+#### Query
+
+| Param | Type | Description |
+|---|---|---|
+| `day` | `YYYY-MM-DD` | Default: today in Buenos Aires |
+| `run_id` | uuid | Instead of `day`: the run's day (UTC date of `started_at`). `400` if both are given and differ; `404` if the run does not exist |
+| `status` | `"open"` \| `"dismissed"` \| `"resolved"` | |
+| `rule` | string | A rule id (`GET /v1/monitor/rules`) |
+| `supermarket` | string | A supermarket id |
+
+#### Response — 200
+
+```ts
+{
+  day: string;
+  run_id: string | null;
+  rules_version: string;            // version of the rules and thresholds in use now
+  passes: Array<{                    // passes over the day, newest first
+    id: string;
+    phase: 'run' | 'summary' | 'backfill';
+    status: 'running' | 'ok' | 'failed';
+    scrape_run_id: string | null;
+    rules_version: string;
+    error: string | null;
+    started_at: string;
+    finished_at: string | null;
+  }>;
+  counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
+  groups: Array<{
+    // A rule id the catalog no longer knows (an old finding) comes with only
+    // id and title; the rest are null.
+    rule: { id: string; title: string; group: string | null;
+            description: string | null;  // quotes the thresholds in use ("más de un 20 %")
+            request: string | null;  // the client request it answers ("#2"), null for capture rules
+            notify: 'immediate' | 'summary' | null; severity: 'info' | 'warning' | 'critical' | null };
+    counts: { total: number; new: number; open: number; dismissed: number; resolved: number };
+    findings: MonitorFinding[];
+  }>;
+}
+
+interface MonitorFinding {
+  id: string;
+  rule_id: string;
+  supermarket_id: string | null;     // null: not about one chain (labels, a bank provider, the run)
+  supermarket_name: string | null;
+  product_id: string | null;
+  ean: string | null;
+  subject_key: string;               // product id, 'chain', 'daily-run', 'provider:<id>'…
+  subject_label: string | null;      // product or subject name
+  reason: string;                    // why, in words (Spanish)
+  evidence: Record<string, unknown>; // the values that fired it (latest day)
+  status: 'open' | 'dismissed' | 'resolved';
+  is_new: boolean;                   // first_day === the requested day
+  first_day: string;
+  last_day: string;
+  days_count: number;
+  rules_version: string;             // version that marked it last
+  resolved_day: string | null;
+  dismissed_reason: string | null;
+  dismissed_by: string | null;       // API key name
+  dismissed_at: string | null;
+  link: { product_id: string; supermarket_id: string | null } | null; // product history
+}
+```
+
+Fixture: [`examples/api/monitor-findings.json`](./examples/api/monitor-findings.json).
+
+### `GET /v1/monitor/findings/:id`
+
+One finding (`MonitorFinding`, with `is_new: false`) plus `rule` (the same rule object as above). `404` if it does not exist.
+
+### `POST /v1/monitor/findings/:id/dismiss`
+
+"Está bien": the finding stays live while the rule keeps finding it (it keeps adding days) but stops counting as open, so it does not notify again; when its rule and chain have nothing open left, their alert resolves. Idempotent: a dismissed finding is returned as is.
+
+#### Body
+
+```json
+{ "reason": "Son dos presentaciones distintas en la web" }
+```
+
+#### Response — 200
+
+The updated `MonitorFinding` ([`examples/api/monitor-dismiss.json`](./examples/api/monitor-dismiss.json)); `dismissed_by` is the API key's name.
+
+#### Errors
+- `400 INVALID_REQUEST` — empty `reason` (max 500 characters)
+- `404 NOT_FOUND`
+- `409 CONFLICT` — the finding is already resolved
+
+### `GET /v1/monitor/rules`
+
+The rule catalog, the thresholds in use (`src/monitor/thresholds.ts` with the [settings](#get-v1monitorsettings) over them) and, per rule, the findings opened in the window and how many were dismissed: a rule that is almost always dismissed needs tuning or turning off.
+
+#### Query
+
+| Param | Type | Description |
+|---|---|---|
+| `days` | int 1–365 | Window, counted back from today in Buenos Aires. Default 30 |
+
+#### Response — 200
+
+```ts
+{
+  rules_version: string;           // logic version + hash of rule ids and thresholds in use
+  logic_version: number;
+  thresholds: Record<string, unknown>;  // every family; `prices` from GET /v1/monitor/settings
+  window: { days: number; from: string; to: string };
+  rules: Array<{
+    id: string; title: string; group: string; description: string;
+    request: string | null;  // null for the capture rules (day not closed, price garbage, bank promos)
+    notify: 'immediate' | 'summary'; severity: 'info' | 'warning' | 'critical';
+    alert_type: 'data_quality' | 'price_anomaly';
+    phases: Array<'run' | 'summary' | 'backfill'>;
+    stats: { findings: number; open: number; dismissed: number; resolved: number;
+             dismissed_pct: number | null };  // null with no findings
+  }>;
+}
+```
+
+Fixture: [`examples/api/monitor-rules.json`](./examples/api/monitor-rules.json).
+
+### `GET /v1/monitor/settings`
+
+The thresholds editable from the panel (Configuración → "Umbrales del monitoreo"). They live in the `monitor_settings` table (migration 046), one row per family of thresholds, seeded with the values the code used before. Today there is one family, `prices`: the price rules shared by the monitoring and [the price history](#get-v1price-history).
+
+| Field of `prices` | Rule | Start value | Range |
+|---|---|---|---|
+| `jumpPct` | Salto del regular (`regular_jump`): flag a regular that changes more than this percent | 20 | > 0 and ≤ 100 |
+| `dropPct` | Regular que baja sin oferta (`regular_drop_without_offer`): flag a drop larger than this percent | 10 | > 0 and ≤ 100 |
+| `peerDeviationPct` | Lejos de las otras cadenas (`far_from_peers`): flag a price this percent or more from the other chains' median | 50 | > 0 and ≤ 100 |
+| `minPeers` | Lejos de las otras cadenas: other chains with a price that day needed to judge | 2 | integer 1–10 |
+
+Every monitoring pass (when a run closes, before the 10:30 extraction, the backfill) and every price history request reads them. If the row is missing or invalid, or the table cannot be read, the code defaults (`src/monitor/thresholds.ts`) apply, with a warning in the log and Sentry, and this endpoint says so in `source` and `problem`.
+
+Full-access (panel) keys only: a scoped key, the client's included, gets `403 FORBIDDEN` here and on the `PUT`.
+
+#### Response — 200
+
+```ts
+{
+  rules_version: string;   // the version the next pass stores on its findings
+  settings: {
+    prices: MonitorSetting<{ jumpPct: number; dropPct: number; peerDeviationPct: number; minPeers: number }>;
+  };
+}
+
+interface MonitorSetting<T> {
+  key: 'prices';
+  value: T;                    // what the passes and the price history use now
+  defaults: T;                 // the code defaults (the seed of migration 046)
+  source: 'db' | 'default';    // 'default': the row is missing or invalid, see problem
+  problem: {
+    code: 'missing' | 'invalid' | 'unreadable';  // no row, a row out of range, table not readable
+    detail: string;
+  } | null;
+  updated_at: string | null;   // of the row
+  updated_by: string | null;   // API key name of whoever saved it; null = the seed
+  limits: Record<keyof T, {    // the ranges the PUT accepts
+    min: number; max: number;
+    integer: boolean;
+    min_exclusive: boolean;    // true: the value must be above min
+  }>;
+}
+```
+
+Fixture: [`examples/api/monitor-settings.json`](./examples/api/monitor-settings.json).
+
+### `PUT /v1/monitor/settings/:key`
+
+Replace one family of thresholds. Today `:key` is `prices`; any other is `404 NOT_FOUND`. The body is the whole family, every field and nothing else:
+
+```json
+{ "jumpPct": 25, "dropPct": 10, "peerDeviationPct": 50, "minPeers": 2 }
+```
+
+The row records the API key's name (`updated_by`) and the time (`updated_at`). It applies from the next monitoring pass and the next price history request; the findings marked after it carry the new `rules_version`. Findings already open are not re-evaluated until the next pass. To go back to the start values, send `defaults`.
+
+#### Response — 200
+
+The same as `GET /v1/monitor/settings`, with the new values.
+
+#### Errors
+- `400 INVALID_REQUEST` — a field missing, unknown, not a number or out of its range (`details` says which)
+- `403 FORBIDDEN` — a scoped key
+- `404 NOT_FOUND` — a family not editable
 
 ---
 
@@ -1798,19 +2233,38 @@ creates/reuses the master. See `examples/api/revista-items.json`.
 `proposed_match.ean_in_catalog` is `true` for Catálogo matches. Picker for rematch
 / manual add: `GET /v1/catalog/eans?source=all&search=`.
 
+Each item also carries what the client gets for it (decision 3 of the December
+2026 report: a flyer's single price is an offer):
+
+- `regular_choice`: the operator's say on the regular, or `null` (the rule
+  decides). `{ "choice": "flyer_price" }` = the flyer's price is the habitual
+  one; `{ "choice": "manual", "price": 1999 }` = a regular he saw, typed.
+- `client_prices`: `null` for rejected items, items with no match or no price.
+  Otherwise `basis` (`approval` = what approving now would write, for pending
+  items; `snapshot` = the approved row), `regular` (Precio_Regular, `null` =
+  empty), `offer` (Precio_c_Oferta_1, `null` = none), `regular_source`
+  (`flyer` printed on the flyer, `history` the chain's last regular of 30
+  days, `missing` none in 30 days, `review_flyer` / `review_manual` the
+  operator's choice) and `last_regular` (`{ price, scraped_at, snapshot_id }`
+  of the chain's last regular, or `null`). The history of the whole page is
+  read in a few queries, not one per item. Details:
+  `docs/REVISTA_REVIEW.md`.
+
 ### `POST /v1/revistas/items/:itemId/approve`
 
 Approve a queued item → resolve EAN → mapping + snapshot. Body (all optional;
 omit to accept the AI's `proposed_ean` + prices): `ean` (preferred override),
-`product_id` (legacy), `price`, `promo_price`, `promo_text`, `note`,
-`reviewed_by`. Response includes `ean`. See `examples/api/revista-approve.json`.
+`product_id` (legacy), `price`, `promo_price`, `promo_text`, `regular`
+(the operator's choice, same shape as `regular_choice`; omit or `null` to let
+decision 3 decide), `note`, `reviewed_by`. Response includes `ean`. See
+`examples/api/revista-approve.json`.
 
 On success, taxonomy columns are backfilled from Catálogo EAN so the client
 export is complete.
 
 Errors: `400 INVALID_REQUEST` (no proposed match and no `ean`/`product_id`, or
-no price, or EAN not in Catálogo EAN), `404 NOT_FOUND`, `409 CONFLICT` (already
-reviewed).
+no price, or EAN not in Catálogo EAN, or a `manual` regular not above the
+flyer's price), `404 NOT_FOUND`, `409 CONFLICT` (already reviewed).
 
 ### `POST /v1/revistas/items/:itemId/reject`
 
@@ -1823,13 +2277,14 @@ Cross-magazine paginated list (`status`, `supermarket_id`, `search`,
 magazine has `superseded_by IS NULL` (approvals on superseded flyers are
 hidden). Pass `current_only=false` for full history. Each row includes
 `supermarket_name`, `magazine_label`, `source_url`, `magazine_status`,
-`series_key`, `superseded_by`. Effective prices in `extracted`. Fixture:
-`revista-items-all.json`.
+`series_key`, `superseded_by`. Effective prices in `extracted`, and
+`regular_choice` (no `client_prices` here). Fixture: `revista-items-all.json`.
 
 ### `PATCH /v1/revistas/items/:itemId`
 
 Edit an approved item (`ean` / `product_id` / `price` / `promo_price` /
-`promo_text` / `note`). Updates today's snapshot in-place. Rematch = undo +
+`promo_text` / `regular` / `note`; `regular: null` goes back to decision 3).
+Updates today's snapshot in-place. Rematch = undo +
 re-approve (same Catálogo EAN gate). Fixture: `revista-update.json`.
 
 ### `DELETE /v1/revistas/items/:itemId`
@@ -1856,9 +2311,13 @@ Collapse one duplicate group (`supermarket_product_id` + `day`). Keeps offer
 
 Manually add a product the AI missed. Body: `page_number` (int, required),
 `ean` (preferred Catálogo EAN) **or** `product_id` (legacy), `price` (required),
-`promo_price?`, `promo_text?`, `note?`, `reviewed_by?`. Creates an `approved`,
-`method: "manual"` item + mapping + snapshot. Response shape = `approve`.
-Same Catálogo EAN gate as approve (`400` if EAN missing / not in catalog).
+`promo_price?`, `promo_text?`, `regular?` (the operator's choice, same shape
+and rule as on `approve`; omit or `null` to let decision 3 decide), `note?`,
+`reviewed_by?`. Creates an `approved`, `method: "manual"` item + mapping +
+snapshot; a choice is stored in `approved_override.regular` and comes back as
+`regular_choice`. Response shape = `approve`. Same Catálogo EAN gate as approve
+(`400` if EAN missing / not in catalog), and `400` for a `manual` regular not
+above the flyer's price (nothing is written).
 
 ### `POST /v1/revistas/:magazineId/finalize`
 

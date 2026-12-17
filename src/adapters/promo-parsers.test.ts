@@ -39,7 +39,7 @@ describe('mapCencosudPromotions', () => {
     expect(flattenPromotions([p!], 5700)).toMatchObject({ offer_price_1: 3990, unit_discount: 0.3 });
   });
 
-  it('keeps multi-unit promos as text only', () => {
+  it('maps multi-unit promos as text, priced per unit when flattened', () => {
     const promos = mapCencosudPromotions(
       [generic({ ...pct30.promo, code: '2do al 70%', effectiveDiscount: '0.35' }), generic({ ...pct30.promo, code: '2x1', effectiveDiscount: '0.50' })],
       4550,
@@ -47,7 +47,12 @@ describe('mapCencosudPromotions', () => {
     );
     expect(promos.map((p) => p.type)).toEqual(['bundle', 'bundle']);
     expect(promos.every((p) => p.offerPrice === undefined && p.discountPct === undefined)).toBe(true);
-    expect(flattenPromotions(promos, 4550)).toMatchObject({ offer_price_1: null, unit_discount: null });
+    // Decision 1: the unit price buying the deal's quantity.
+    expect(flattenPromotions(promos, 4550)).toMatchObject({
+      offer_price_1: 2957.5, // 4550 x 0.65
+      offer_price_2: 2275, // 2x1
+      unit_discount: 0.5,
+    });
   });
 
   it('uses the fixed-price value as the offer', () => {

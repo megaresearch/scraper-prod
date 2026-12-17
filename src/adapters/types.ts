@@ -121,6 +121,21 @@ export interface ScrapeResult {
   productInfo?: ProductInfo;
   /** Full normalized response from the site, kept in raw_data for forensics. */
   rawData?: Record<string, unknown>;
+  /**
+   * The site shows an offer this adapter doesn't read yet. Not priced: the
+   * worker stores it as `raw_data.unparsed_offer` so monitoring can flag it.
+   */
+  unparsedOffer?: UnparsedOffer;
+}
+
+/**
+ * An offer seen on a chain that never published one (La Reina, La Genovesa),
+ * kept as-is until the first real case tells us how to price it.
+ */
+export interface UnparsedOffer {
+  kind: 'la-reina-oferta-det' | 'la-genovesa-promo-type';
+  /** What the site returned: a short excerpt, or the promo type and code. */
+  detail: string;
 }
 
 export interface SupermarketAdapter {
@@ -135,6 +150,14 @@ export interface SupermarketAdapter {
    * the adapter cannot search by EAN — capabilities then report null.
    */
   searchProvider?: string;
+  /**
+   * The adapter sets `raw_data.price_block = 'unread'` when the page with the
+   * struck price could not be read, so the worker applies decision 3 (see
+   * `src/shared/regularPolicy.ts`). The scripts that correct the history use
+   * it to treat that chain's earlier rows, written before the adapter marked
+   * them, the same way.
+   */
+  marksUnreadPriceBlock?: boolean;
   /**
    * Convert any URL into the canonical, user-facing URL (no scraping params).
    * Used when ingesting URLs into the DB so we always store the clean form.

@@ -226,6 +226,42 @@ const MAMI_TLS = { ca: tlsCaWithIntermediates(SECTIGO_PUBLIC_SERVER_AUTH_CA_DV_R
 // Pooled direct agent (no proxy configured) carrying MAMI_TLS.
 let directAgent: Agent | undefined;
 
+/**
+ * How long after a 5xx a "not found" from Super Mami is not believed.
+ *
+ * While the site fails with 5xx it also answers 404s, and product pages
+ * without the product, for products that exist: on 16/07 and 14/12 the worker's
+ * third attempt got a 404 after two failed ones, and every such product had a
+ * price later that day. The worker runs in one process and retries 10 minutes
+ * apart, so a module-level clock sees the earlier attempts.
+ */
+export const MAMI_NOT_FOUND_DISTRUST_MS = 30 * 60_000;
+
+/** Remembers the last 5xx and turns a "not found" seen soon after into a load failure. */
+export function createMamiNotFoundGuard(windowMs: number = MAMI_NOT_FOUND_DISTRUST_MS) {
+  let lastServerErrorAt: number | undefined;
+  return {
+    noteServerError(now: number = Date.now()): void {
+      lastServerErrorAt = now;
+    },
+    /** `product_not_found`, or `site_server_error` when a 5xx came less than `windowMs` ago. */
+    notFound(message: string, httpStatus?: number, now: number = Date.now()): ScrapeError {
+      const options = httpStatus !== undefined ? { httpStatus } : undefined;
+      if (lastServerErrorAt !== undefined && now - lastServerErrorAt < windowMs) {
+        const minutes = Math.round((now - lastServerErrorAt) / 60_000);
+        return new ScrapeError(
+          'site_server_error',
+          `${message}, ${minutes} min after a 5xx from Super Mami: not trusted as "not found"`,
+          options,
+        );
+      }
+      return new ScrapeError('product_not_found', message, options);
+    },
+  };
+}
+
+const notFoundGuard = createMamiNotFoundGuard();
+
 /** Pooled dispatcher for Mami: the AR proxy when enabled, else a direct agent. */
 function mamiDispatcher(): Dispatcher {
   const proxied = getProxyDispatcher('mami', MAMI_TLS);
@@ -290,9 +326,7 @@ async function fetchMamiText(
       }
 
       if (res.status === 404) {
-        throw new ScrapeError('product_not_found', `Super Mami returned 404 for ${url}`, {
-          httpStatus: 404,
-        });
+        throw notFoundGuard.notFound(`Super Mami returned 404 for ${url}`, 404);
       }
       if (res.status === 429) {
         throw new ScrapeError('rate_limited', `Super Mami returned 429`, {
@@ -300,6 +334,7 @@ async function fetchMamiText(
         });
       }
       if (res.status >= 500) {
+        notFoundGuard.noteServerError();
         throw new ScrapeError('site_server_error', `Super Mami returned ${res.status}`, {
           httpStatus: res.status,
         });
@@ -397,6 +432,60 @@ export function extractMamiPrices(html: string): {
   };
 }
 
+/** What reading a product page's price block gave. */
+export type MamiPriceBlock =
+  | { read: true; current: number; regular?: number; attempts: number }
+  | { read: false; error: string; attempts: number };
+
+/** Tries to read the price block: the page fails or comes without it now and then. */
+export const MAMI_PRICE_BLOCK_ATTEMPTS = 2;
+const MAMI_PRICE_BLOCK_RETRY_MS = 1_500;
+
+/**
+ * Fetch the product page and read its price block, trying again once when
+ * the fetch fails or the page comes without the block (a timeout, a 5xx, a
+ * challenge page). A 404 is not retried. Never throws: the JSON price is
+ * still there to publish.
+ */
+export async function readMamiPriceBlock(
+  fetchHtml: () => Promise<string>,
+  attempts: number = MAMI_PRICE_BLOCK_ATTEMPTS,
+  retryMs: number = MAMI_PRICE_BLOCK_RETRY_MS,
+): Promise<MamiPriceBlock> {
+  let error = 'not tried';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (attempt > 1 && retryMs > 0) await new Promise((r) => setTimeout(r, retryMs));
+    try {
+      const { current, regular } = extractMamiPrices(await fetchHtml());
+      if (current !== undefined && current > 0) return { read: true, current, regular, attempts: attempt };
+      error = 'price block not found';
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+      if (err instanceof ScrapeError && err.type === 'product_not_found') return { read: false, error, attempts: attempt };
+    }
+  }
+  return { read: false, error, attempts };
+}
+
+/**
+ * The page's figures over the JSON result. Price = what the page charges;
+ * regular = the "antes" if present, else the JSON price when it is genuinely
+ * above it. Without the page, the JSON price stays and the row carries
+ * `raw_data.price_block = 'unread'`, so the worker can apply decision 3.
+ */
+export function applyMamiPriceBlock(result: ScrapeResult, jsonPrice: number, block: MamiPriceBlock): ScrapeResult {
+  if (!block.read) {
+    return {
+      ...result,
+      rawData: { ...(result.rawData ?? {}), price_block: 'unread', price_block_error: block.error.slice(0, 200) },
+    };
+  }
+  const out: ScrapeResult = { ...result, price: block.current };
+  const candidate = [block.regular, jsonPrice].filter((n): n is number => n !== undefined && n > out.price + 0.01);
+  if (candidate.length > 0) out.listPrice = Math.max(...candidate);
+  return out;
+}
+
 /**
  * Backwards-compatible helper: the regular ("antes") price only.
  * Prefer {@link extractMamiPrices} which also recovers the current price.
@@ -452,6 +541,7 @@ async function searchByEan(
 export const mamiAdapter: SupermarketAdapter = {
   id: 'mami',
   name: 'Super Mami',
+  marksUnreadPriceBlock: true,
 
   canonicalizeUrl,
 
@@ -471,43 +561,31 @@ export const mamiAdapter: SupermarketAdapter = {
     const jsonUrl = toJsonUrl(ctx.externalUrl);
     ctx.logger.debug({ jsonUrl }, 'fetching Super Mami JSON');
     const body = await fetchMami(jsonUrl, ctx.signal, REQUEST_TIMEOUT_MS);
-    const result = parseMamiResponse(body, ctx);
+    let result: ScrapeResult;
+    try {
+      result = parseMamiResponse(body, ctx);
+    } catch (err) {
+      if (err instanceof ScrapeError && err.type === 'product_not_found') throw notFoundGuard.notFound(err.message);
+      throw err;
+    }
     const jsonPrice = result.price;
 
     // The HTML price-block figure is what the PDP shows, so it wins as `price`
     // whenever we can parse it. `sku.activePrice` has been observed BOTH above
     // the HTML figure (stale regular, hiding a sale — e.g. 6190 vs page 3990)
-    // and below it (stale promo). Best-effort: HTML fetch failure keeps JSON.
-    try {
-      // Ask for HTML explicitly — the shared fetch helper defaults to JSON
-      // Accept (for `?format=json`). Sending that on the PDP makes Endeca
-      // return JSON (no price-block comments), so extractMamiPrices silently
-      // finds nothing and we publish the stale JSON regular price.
-      const html = await fetchMamiText(
-        ctx.externalUrl,
-        ctx.signal,
-        REQUEST_TIMEOUT_MS,
-        'text/html,application/xhtml+xml,*/*',
-      );
-      const { current, regular } = extractMamiPrices(html);
-      if (current !== undefined && current > 0) {
-        result.price = current;
-      }
-      // Regular = explicit "antes" if present, else the JSON price when it is
-      // genuinely above what the page is charging.
-      const candidate = [regular, jsonPrice].filter(
-        (n): n is number => n !== undefined && n > result.price + 0.01,
-      );
-      if (candidate.length > 0) {
-        result.listPrice = Math.max(...candidate);
-      }
-    } catch (err) {
-      ctx.logger.debug(
-        { err },
-        'Super Mami price-block HTML fetch failed; publishing JSON price without listPrice',
-      );
+    // and below it (stale promo). Ask for HTML explicitly — the shared fetch
+    // helper defaults to JSON Accept (for `?format=json`); sending that on the
+    // PDP makes Endeca return JSON (no price-block comments).
+    const block = await readMamiPriceBlock(() =>
+      fetchMamiText(ctx.externalUrl!, ctx.signal, REQUEST_TIMEOUT_MS, 'text/html,application/xhtml+xml,*/*'),
+    );
+    if (!block.read) {
+      // The JSON price alone is often the sale price without its "antes":
+      // published as is, the offer looked like a regular drop (the client's
+      // complaint #2). The mark lets the worker apply decision 3.
+      ctx.logger.warn({ error: block.error, attempts: block.attempts }, 'Super Mami price block unread; publishing the JSON price');
     }
-
+    return applyMamiPriceBlock(result, jsonPrice, block);
     return result;
   },
 };
@@ -516,12 +594,39 @@ export const mamiAdapter: SupermarketAdapter = {
 // Pure parser — separated from `scrape` for unit testing against fixtures.
 // =============================================================================
 
+/**
+ * True when Endeca rendered our product's page with no product in it: the
+ * page resolves our record id (`/_/A-<id>`) and its `ProductDetailN` slot is
+ * an empty list. That is Endeca saying the record is not in the catalog, the
+ * same as its 404. Out of stock is not this: those still come, as "Agotado".
+ * Any other shape without a price is a page we can't read (selector_failed).
+ */
+export function isMamiProductMissing(body: unknown, externalId: string): boolean {
+  const page = body as {
+    contents?: Array<{ ProductDetailN?: unknown }>;
+    canonicalLink?: { recordState?: unknown };
+    'endeca:siteState'?: { contentPath?: unknown };
+  };
+  const slot = page?.contents?.[0]?.ProductDetailN;
+  if (!Array.isArray(slot) || slot.length > 0) return false;
+  const record = `/_/A-${externalId}`.toLowerCase();
+  return [page.canonicalLink?.recordState, page['endeca:siteState']?.contentPath].some(
+    (v) => typeof v === 'string' && v.toLowerCase().includes(record),
+  );
+}
+
 export function parseMamiResponse(
   body: unknown,
   ctx: Pick<ScrapeContext, 'externalId' | 'logger'>,
 ): ScrapeResult {
   const attrs = findPricedAttributes(body);
   if (!attrs) {
+    if (isMamiProductMissing(body, ctx.externalId)) {
+      throw new ScrapeError(
+        'product_not_found',
+        `Super Mami page for sku=${ctx.externalId} has no product (ProductDetailN is empty)`,
+      );
+    }
     throw new ScrapeError(
       'selector_failed',
       `Super Mami response had no priced record for sku=${ctx.externalId}`,
@@ -536,9 +641,10 @@ export function parseMamiResponse(
     );
   }
 
-  // `product.disponible` is the textual availability flag ("Disponible").
+  // `product.disponible` is the textual availability flag: "Disponible" or
+  // "Agotado". Only the exact word sells, so a "No disponible" is out of stock.
   const disponible = attrStr(attrs, 'product.disponible');
-  const inStock = disponible ? /disponible/i.test(disponible) : true;
+  const inStock = disponible ? /^\s*disponible\s*$/i.test(disponible) : true;
 
   const name = attrStr(attrs, 'product.displayName') ?? attrStr(attrs, 'sku.displayName');
   const brand = attrStr(attrs, 'product.brand');

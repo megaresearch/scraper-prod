@@ -28,6 +28,7 @@ import { success } from '../lib/envelope.js';
 import { parseBody } from '../lib/parseQuery.js';
 import { LIFECYCLE_STATUSES } from '../../orchestrator/publish.js';
 import { bindMappingToEan } from '../../ingest/bindEan.js';
+import { findActiveWebMapping, isDuplicateWebMappingError } from '../../ingest/webMapping.js';
 
 export const supermarketProductsRouter = Router();
 
@@ -68,16 +69,27 @@ supermarketProductsRouter.patch('/:id', async (req: Request, res: Response) => {
 
   const existing = await db
     .from('supermarket_products')
-    .select('id')
+    .select('id, supermarket_id, product_id')
     .eq('id', id)
     .maybeSingle();
   if (existing.error) throw existing.error;
   if (!existing.data) throw ApiError.notFound('Supermarket product');
+  const mapping = existing.data as { id: string; supermarket_id: string; product_id: string };
 
-  // Bind the EAN first (may re-point product_id + merge masters).
+  // Bind the EAN first (may re-point product_id + merge masters). With the
+  // one-web-mapping index (migration 042), re-pointing an active web mapping
+  // to a product that already has one at the chain is refused: 409.
   let bind: Awaited<ReturnType<typeof bindMappingToEan>> | undefined;
   if (body.ean !== undefined) {
-    bind = await bindMappingToEan(id, body.ean);
+    try {
+      bind = await bindMappingToEan(id, body.ean);
+    } catch (err) {
+      if (!isDuplicateWebMappingError(err)) throw err;
+      throw ApiError.conflict(
+        `The product with EAN ${body.ean} already has an active web mapping at ${mapping.supermarket_id}. Pause one of the two first.`,
+        { code: 'duplicate_web_mapping', ean: body.ean, supermarket_id: mapping.supermarket_id },
+      );
+    }
   }
 
   if (body.is_active !== undefined) {
@@ -85,7 +97,18 @@ supermarketProductsRouter.patch('/:id', async (req: Request, res: Response) => {
       .from('supermarket_products')
       .update({ is_active: body.is_active })
       .eq('id', id);
-    if (upd.error) throw upd.error;
+    if (upd.error) {
+      if (!isDuplicateWebMappingError(upd.error)) throw upd.error;
+      // Resuming a web mapping while another one of the product is active.
+      const productId = bind?.productId ?? mapping.product_id;
+      const active = await findActiveWebMapping(mapping.supermarket_id, productId);
+      throw ApiError.conflict(
+        `The product already has an active web mapping at ${mapping.supermarket_id}` +
+          (active?.externalUrl ? ` (${active.externalUrl})` : '') +
+          '. Pause it before resuming this one.',
+        { code: 'duplicate_web_mapping', existing: active },
+      );
+    }
     logger.info({ smpId: id, isActive: body.is_active }, 'supermarket_product active flag changed');
   }
 

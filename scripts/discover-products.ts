@@ -133,6 +133,16 @@ function printSummary(
     for (const e of errors) console.log(`  ${e.ean}: ${e.error}`);
   }
 
+  const duplicates = outcomes.filter((o) => o.mappingWarning);
+  if (duplicates.length > 0) {
+    console.log('');
+    console.log('Already mapped here under another URL (no second mapping created):');
+    for (const d of duplicates) {
+      const existing = d.mappingWarning!.existing;
+      console.log(`  ${d.ean}  ${d.url ?? ''}  -> keeps ${existing.externalUrl ?? existing.externalId}`);
+    }
+  }
+
   if (searchOnly && found.length > 0) {
     console.log('');
     console.log('Found URLs (search-only — not ingested). Review each match:');

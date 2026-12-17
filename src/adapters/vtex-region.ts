@@ -20,18 +20,28 @@
  *
  * Confirmed live against Carrefour AR (2026-06): the regions endpoint returns a
  * regionId and the catalog search honors it. Only the host changes for other
- * VTEX stores.
+ * VTEX stores, except Cencosud (Vea, Jumbo, Disco), whose regions endpoint
+ * answers 500 (ORD021.6) to any client: those adapters don't sweep zones.
  *
- * Caching policy (see resolveRegionId): STABLE outcomes (a resolved regionId, or
+ * Caching policy (see lookupRegion): STABLE outcomes (a resolved regionId, or
  * a definitive "no region serves this CP") are cached for a day; TRANSIENT
  * failures (timeout / 429 / 5xx / network) are cached only briefly and retried.
  * This prevents one flaky lookup at the start of the daily run from silently
  * disabling geo-fallback for every product for the rest of the day.
  */
 
+import { ScrapeError, type ErrorType } from '../shared/errors.js';
+import type { Zone } from './zones.js';
+
 const REQUEST_TIMEOUT_MS = 15_000;
-const USER_AGENT =
-  'Mozilla/5.0 (compatible; PriceScraperBot/1.0; +https://example.com/bot)';
+
+/**
+ * Desktop-Chrome User-Agent for VTEX storefronts, and the default here:
+ * Carrefour's regions endpoint answers 429 to a bot UA and 200 to this one
+ * (checked live 2026-12-16).
+ */
+export const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
 /**
  * A resolved regionId (and a definitive "no region serves this CP") is a stable
@@ -55,8 +65,19 @@ const MAX_ATTEMPTS = 3;
 /** Backoff between attempts (ms); index i is the wait AFTER attempt i. */
 const RETRY_BACKOFF_MS = [300, 800];
 
+/**
+ * Result of resolving a postal code. `no_region`: the store answered and no
+ * region serves that CP. `lookup_failed`: the regions endpoint could not be
+ * read (timeout, network, 429, 5xx, a body that is not JSON); `httpStatus` is
+ * set when it answered.
+ */
+export type RegionLookup =
+  | { regionId: string }
+  | { regionId: null; reason: 'no_region' }
+  | { regionId: null; reason: 'lookup_failed'; httpStatus?: number };
+
 interface RegionCacheEntry {
-  regionId: string | null;
+  lookup: RegionLookup;
   expiresAt: number;
 }
 
@@ -72,7 +93,7 @@ interface VtexRegion {
 type RegionAttempt =
   | { kind: 'ok'; regionId: string }
   | { kind: 'no_region' } // 2xx but the CP has no serving region (stable)
-  | { kind: 'transient' }; // timeout / 429 / 5xx / network (not stable)
+  | { kind: 'transient'; httpStatus?: number }; // timeout / 429 / 5xx / network (not stable)
 
 /** Await `ms`, resolving early (not throwing) if `signal` aborts. */
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -108,7 +129,7 @@ async function fetchRegionOnce(
     });
     // Non-2xx (429 rate-limit, 5xx, WAF blocks, ...) is a transient condition,
     // not a definitive "no region for this CP".
-    if (!res.ok) return { kind: 'transient' };
+    if (!res.ok) return { kind: 'transient', httpStatus: res.status };
     const body = (await res.json()) as VtexRegion[];
     const first = Array.isArray(body) ? body[0] : undefined;
     const id = first && typeof first.id === 'string' && first.id !== '' ? first.id : null;
@@ -123,45 +144,47 @@ async function fetchRegionOnce(
 }
 
 /**
- * Resolve a VTEX `regionId` for a postal code at a given store base URL.
+ * Resolve a VTEX `regionId` for a postal code at a given store base URL, and
+ * say why when there is none (see RegionLookup).
  *
- * Cached per (baseUrl, postalCode). Returns `null` when no region serves the CP
- * or the lookup ultimately fails — callers treat null as "can't regionalize
- * this zone" and move on (the geo-fallback runner does this automatically).
- *
- * Retries transient failures a few times and, crucially, only long-caches
- * STABLE outcomes (a resolved id, or a definitive "no region for this CP").
- * Transient failures are cached only briefly so one flaky lookup can't disable
- * the zone sweep for the whole daily run.
+ * Cached per (baseUrl, postalCode). Retries transient failures a few times
+ * and, crucially, only long-caches STABLE outcomes (a resolved id, or a
+ * definitive "no region for this CP"). Transient failures are cached only
+ * briefly so one flaky lookup can't disable the zone sweep for the whole
+ * daily run.
  */
-export async function resolveRegionId(
+export async function lookupRegion(
   baseUrl: string,
   postalCode: string,
   signal?: AbortSignal,
-  userAgent: string = USER_AGENT,
-): Promise<string | null> {
+  userAgent: string = BROWSER_USER_AGENT,
+): Promise<RegionLookup> {
   const key = `${baseUrl}|${postalCode}`;
   const cached = regionCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.regionId;
+  if (cached && cached.expiresAt > Date.now()) return cached.lookup;
 
   const url = `${baseUrl}/api/checkout/pub/regions?country=ARG&postalCode=${encodeURIComponent(
     postalCode,
   )}`;
 
-  let regionId: string | null = null;
+  let lookup: RegionLookup = { regionId: null, reason: 'lookup_failed' };
   let stable = false;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const outcome = await fetchRegionOnce(url, signal, userAgent);
     if (outcome.kind === 'ok') {
-      regionId = outcome.regionId;
+      lookup = { regionId: outcome.regionId };
       stable = true;
       break;
     }
     if (outcome.kind === 'no_region') {
-      regionId = null;
+      lookup = { regionId: null, reason: 'no_region' };
       stable = true; // the CP genuinely has no serving region
       break;
     }
+    lookup =
+      outcome.httpStatus !== undefined
+        ? { regionId: null, reason: 'lookup_failed', httpStatus: outcome.httpStatus }
+        : { regionId: null, reason: 'lookup_failed' };
     // transient — back off and retry (unless this was the last attempt or we're aborting)
     if (signal?.aborted) break;
     if (attempt < MAX_ATTEMPTS - 1) {
@@ -170,8 +193,55 @@ export async function resolveRegionId(
   }
 
   const ttl = stable ? STABLE_CACHE_TTL_MS : TRANSIENT_CACHE_TTL_MS;
-  regionCache.set(key, { regionId, expiresAt: Date.now() + ttl });
-  return regionId;
+  regionCache.set(key, { lookup, expiresAt: Date.now() + ttl });
+  return lookup;
+}
+
+/**
+ * Resolve a VTEX `regionId` for a postal code, or null when there is none
+ * (no region serves the CP, or the lookup failed). See `lookupRegion` for the
+ * reason and the caching policy.
+ */
+export async function resolveRegionId(
+  baseUrl: string,
+  postalCode: string,
+  signal?: AbortSignal,
+  userAgent: string = BROWSER_USER_AGENT,
+): Promise<string | null> {
+  return (await lookupRegion(baseUrl, postalCode, signal, userAgent)).regionId;
+}
+
+/**
+ * The error a zone attempt throws when its postal code has no regionId.
+ *
+ * Never `product_not_found`: the zone was not checked, so it says nothing
+ * about the product. A CP no region serves is a problem with our zone list
+ * (`unknown`); a lookup that could not be read is a load failure, typed by
+ * its HTTP status.
+ */
+export function regionLookupError(
+  storeName: string,
+  zone: Pick<Zone, 'id' | 'postalCode'>,
+  lookup: Exclude<RegionLookup, { regionId: string }>,
+): ScrapeError {
+  const where = `zone ${zone.id} (CP ${zone.postalCode})`;
+  if (lookup.reason === 'no_region') {
+    return new ScrapeError(
+      'unknown',
+      `${storeName}: no VTEX region serves ${where}; check the zone list (config.zones)`,
+    );
+  }
+  const status = lookup.httpStatus;
+  let type: ErrorType = 'network_error';
+  if (status === 429) type = 'rate_limited';
+  else if (status !== undefined && status >= 500) type = 'site_server_error';
+  else if (status !== undefined) type = 'unknown';
+  return new ScrapeError(
+    type,
+    `${storeName}: the VTEX regions lookup failed for ${where}` +
+      (status !== undefined ? ` (HTTP ${status})` : ' (no answer)'),
+    status !== undefined ? { httpStatus: status } : undefined,
+  );
 }
 
 /**

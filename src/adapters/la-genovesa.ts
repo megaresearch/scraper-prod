@@ -30,6 +30,13 @@
  *
  * external_id is a composite of the identifying query params:
  *   `<ArticuloID>_<Tipo>_<PresID>_<PromID>`
+ *
+ * Offers: the site marks them with the resolver's `tipo` (1 and 2 show the
+ * "oferta" badge, 3 the "descuento" one; 4 is a plain product) and a non-zero
+ * `promo`. Those two are frozen in the external_id at discovery, so every
+ * scrape asks the resolver again with the page's EAN. As of December 2026 every
+ * product is tipo 4 / promo 0. A tipo 1-3 is kept as `unparsedOffer` (not
+ * priced) so the monitoring flags the first real offer.
  */
 
 import { fetch as undiciFetch, Agent } from 'undici';
@@ -42,6 +49,7 @@ import type {
   ScrapeContext,
   ScrapeResult,
   SupermarketAdapter,
+  UnparsedOffer,
 } from './types.js';
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -62,7 +70,7 @@ const USER_AGENT =
 // Resolver (barcode → product) response shape
 // =============================================================================
 
-interface ObtenerArticuloResult {
+export interface ObtenerArticuloResult {
   msj?: string;
   articulo?: number | string;
   promo?: number | string;
@@ -70,6 +78,19 @@ interface ObtenerArticuloResult {
   cliente?: number | string;
   idpres?: number | string;
   dom?: number | string;
+}
+
+/** Resolver `tipo` values the site shows with the "oferta" (1, 2) or "descuento" (3) badge. */
+const OFFER_TIPOS = new Set(['1', '2', '3']);
+
+/**
+ * The offer a resolver hit announces, or null for a plain product (tipo 4).
+ * Pure, for tests.
+ */
+export function genovesaUnparsedOffer(hit: ObtenerArticuloResult): UnparsedOffer | null {
+  const tipo = String(hit.tipo ?? '').trim();
+  if (!OFFER_TIPOS.has(tipo)) return null;
+  return { kind: 'la-genovesa-promo-type', detail: `tipo=${tipo} promo=${String(hit.promo ?? '')}` };
 }
 
 // =============================================================================
@@ -357,11 +378,18 @@ function keyToExternalId(k: ProductKey): string {
   return `${k.articuloId}_${k.tipo}_${k.presId}_${k.promId}`;
 }
 
-/** Unpack an external_id back into its parts. */
-function externalIdToKey(externalId: string): ProductKey {
+/**
+ * Unpack an external_id back into its parts. A malformed one is our mapping's
+ * fault, not the product's: `unknown`, not retried.
+ */
+export function externalIdToKey(externalId: string): ProductKey {
   const [articuloId, tipo, presId, promId] = externalId.split('_');
   if (!articuloId || !tipo) {
-    throw new ScrapeError('product_not_found', `La Genovesa external_id malformed: "${externalId}"`);
+    throw new ScrapeError(
+      'unknown',
+      `La Genovesa external_id malformed: "${externalId}" (configuration error)`,
+      { retryable: false },
+    );
   }
   return { articuloId, tipo, presId: presId ?? '', promId: promId ?? '0' };
 }
@@ -444,10 +472,45 @@ async function fetchDetalleHtml(k: ProductKey, signal: AbortSignal | undefined):
 async function scrape(ctx: ScrapeContext): Promise<ScrapeResult> {
   const id = ctx.externalId?.trim();
   if (!id) {
-    throw new ScrapeError('product_not_found', 'La Genovesa scrape called without an external_id');
+    throw new ScrapeError('unknown', 'La Genovesa mapping has no external_id (configuration error)', {
+      retryable: false,
+    });
   }
   const html = await fetchDetalleHtml(externalIdToKey(id), ctx.signal);
-  return parseLaGenovesaHtml(html, ctx);
+  const result = parseLaGenovesaHtml(html, ctx);
+  const offer = await checkGenovesaOffer(result.productInfo?.ean, ctx);
+  if (offer) result.unparsedOffer = offer;
+  return result;
+}
+
+/**
+ * Re-read the product's current tipo/promo from the resolver (the external_id
+ * keeps the ones from discovery). Best effort: any failure is a warning and no
+ * mark, never a failed scrape.
+ */
+async function checkGenovesaOffer(
+  ean: string | undefined,
+  ctx: Pick<ScrapeContext, 'logger' | 'signal'>,
+): Promise<UnparsedOffer | null> {
+  if (!ean) {
+    ctx.logger.warn('La Genovesa page has no EAN; promo type not checked');
+    return null;
+  }
+  try {
+    const hit = await lookupArticulo(ean, ctx.signal);
+    if (!hit) {
+      ctx.logger.warn({ ean }, 'La Genovesa resolver did not find the EAN; promo type not checked');
+      return null;
+    }
+    const offer = genovesaUnparsedOffer(hit);
+    if (offer) {
+      ctx.logger.warn({ ean, unparsedOffer: offer }, 'La Genovesa shows an offer the adapter does not price yet');
+    }
+    return offer;
+  } catch (err) {
+    ctx.logger.warn({ err, ean }, 'La Genovesa promo type check failed; price kept without it');
+    return null;
+  }
 }
 
 async function probe(ctx: ScrapeContext): Promise<ProductInfo> {
@@ -465,6 +528,26 @@ async function probe(ctx: ScrapeContext): Promise<ProductInfo> {
  * La Genovesa doesn't carry the EAN.
  */
 async function searchByEan(ean: string, signal?: AbortSignal): Promise<EanSearchResult | null> {
+  const data = await lookupArticulo(ean, signal);
+  if (!data) return null;
+
+  const k: ProductKey = {
+    articuloId: String(data.articulo),
+    tipo: String(data.tipo ?? ''),
+    presId: String(data.idpres ?? ''),
+    promId: String(data.promo ?? '0'),
+  };
+  return { url: buildCanonicalUrl(k), externalId: keyToExternalId(k) };
+}
+
+/**
+ * Ask the barcode-scanner resolver for an EAN. Returns the hit, or null when
+ * La Genovesa doesn't carry it.
+ */
+async function lookupArticulo(
+  ean: string,
+  signal: AbortSignal | undefined,
+): Promise<(ObtenerArticuloResult & { articulo: number | string }) | null> {
   const digits = ean.replace(/\D/g, '');
   if (!digits) return null;
 
@@ -487,14 +570,7 @@ async function searchByEan(ean: string, signal?: AbortSignal): Promise<EanSearch
   }
   // Only `msj === "OK"` is a hit; misses come back as a SQL/exception object.
   if (!data || data.msj !== 'OK' || data.articulo == null) return null;
-
-  const k: ProductKey = {
-    articuloId: String(data.articulo),
-    tipo: String(data.tipo ?? ''),
-    presId: String(data.idpres ?? ''),
-    promId: String(data.promo ?? '0'),
-  };
-  return { url: buildCanonicalUrl(k), externalId: keyToExternalId(k) };
+  return { ...data, articulo: data.articulo };
 }
 
 export const laGenovesaAdapter: SupermarketAdapter = {

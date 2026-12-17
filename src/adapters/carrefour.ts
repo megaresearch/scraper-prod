@@ -33,8 +33,8 @@ import type {
 import { vtexTeaserPromotion } from './promoOrder.js';
 import { vtexSearchByEan } from './vtex-search.js';
 import { runWithGeoFallback } from './geo-retry.js';
-import { resolveRegionId, withRegion } from './vtex-region.js';
-import { noteVtexSlugChange } from './vtex.js';
+import { BROWSER_USER_AGENT, lookupRegion, regionLookupError, withRegion } from './vtex-region.js';
+import { fetchCatalogRetryingEmpty, isVtexOfferUnavailable, noteVtexSlugChange } from './vtex.js';
 import type { Zone } from './zones.js';
 
 // =============================================================================
@@ -251,7 +251,7 @@ function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
     if (!teaser?.Name) continue;
 
     // Text only — no discountPct / offerPrice. Slot order is applied when the
-    // snapshot is flattened (product promo, then card / cuenta digital).
+    // snapshot is flattened (product promos, then card / cuenta digital / Mi Crf).
     const promo = vtexTeaserPromotion(teaser.Name, teaser.Conditions?.MinimumQuantity);
     out.push({ ...promo, raw: teaser });
   }
@@ -328,8 +328,13 @@ export const carrefourAdapter: SupermarketAdapter = {
  *
  * - `zone === null`: the default catalog request (current behavior).
  * - `zone` provided: resolve that zone's postal code to a VTEX `regionId` and
- *   append it so the catalog returns sellers serving that region. If no region
- *   serves the CP, throw `product_not_found` so the fallback loop moves on.
+ *   append it so the catalog returns sellers serving that region. Without a
+ *   regionId the zone can't be checked: throw a load failure, never
+ *   `product_not_found` (see regionLookupError).
+ *
+ * The regions lookup goes out with a browser User-Agent: Carrefour answers 429
+ * to the bot UA the catalog calls use, which kept the zone sweep from ever
+ * checking a zone.
  */
 async function scrapeCarrefourZone(
   ctx: ScrapeContext,
@@ -338,22 +343,28 @@ async function scrapeCarrefourZone(
   let url = `${CARREFOUR_BASE}/api/catalog_system/pub/products/search?fq=productId:${encodeURIComponent(
     ctx.externalId,
   )}`;
-  let context = 'catalog lookup';
 
   if (zone) {
-    const regionId = await resolveRegionId(CARREFOUR_BASE, zone.postalCode, ctx.signal);
-    if (!regionId) {
-      throw new ScrapeError(
-        'product_not_found',
-        `Carrefour: no VTEX region for zone ${zone.id} (CP ${zone.postalCode})`,
-      );
-    }
-    url = withRegion(url, regionId);
-    context = `catalog lookup [${zone.id}]`;
+    const region = await lookupRegion(
+      CARREFOUR_BASE,
+      zone.postalCode,
+      ctx.signal,
+      BROWSER_USER_AGENT,
+    );
+    if (region.regionId === null) throw regionLookupError('Carrefour', zone, region);
+    url = withRegion(url, region.regionId);
+    const context = `catalog lookup [${zone.id}]`;
+    ctx.logger.debug({ url, zone: zone.id }, 'fetching Carrefour catalog');
+    const body = await fetchVtex<VtexProduct[]>(url, ctx.signal, context);
+    return parseCarrefourResponse(body, ctx);
   }
 
-  ctx.logger.debug({ url, zone: zone?.id ?? 'default' }, 'fetching Carrefour catalog');
-  const body = await fetchVtex<VtexProduct[]>(url, ctx.signal, context);
+  ctx.logger.debug({ url, zone: 'default' }, 'fetching Carrefour catalog');
+  const body = await fetchCatalogRetryingEmpty(
+    () => fetchVtex<VtexProduct[]>(url, ctx.signal, 'catalog lookup'),
+    ctx.logger,
+    ctx.signal,
+  );
   return parseCarrefourResponse(body, ctx);
 }
 
@@ -393,26 +404,36 @@ export function parseCarrefourResponse(
     );
   }
 
-  // -- Price ---------------------------------------------------------------
-  const price = offer.Price ?? offer.PriceWithoutDiscount;
-  if (price === undefined || !Number.isFinite(price) || price <= 0) {
-    throw new ScrapeError(
-      'price_missing',
-      `Carrefour offer has no usable price (productId=${ctx.externalId})`,
-    );
-  }
-
   // -- Stock ---------------------------------------------------------------
   // VTEX exposes both an availability flag and a numeric quantity. Treat
   // either being unavailable/zero as out of stock.
   const inStock =
     offer.IsAvailable === true && (offer.AvailableQuantity ?? 1) > 0;
 
+  // -- Price ---------------------------------------------------------------
+  // Stock first: an offer VTEX marks unavailable is out of stock even when its
+  // price is 0 or missing (the 2 l lavandina and the Mortimer sponge open with
+  // Price 0 and AvailableQuantity 0). Only a sellable offer without a price is
+  // price_missing.
+  const offeredPrice = offer.Price ?? offer.PriceWithoutDiscount;
+  const hasPrice =
+    offeredPrice !== undefined && Number.isFinite(offeredPrice) && offeredPrice > 0;
+  if (!hasPrice && !isVtexOfferUnavailable(offer)) {
+    throw new ScrapeError(
+      'price_missing',
+      `Carrefour offer has no usable price (productId=${ctx.externalId})`,
+    );
+  }
+  // 0 only fills the field: persist.ts stores out-of-stock results without a
+  // price, list price, unit price or promotions.
+  const price = hasPrice ? offeredPrice : 0;
+
   // -- List (crossed-out) price -------------------------------------------
   // VTEX returns ListPrice == Price when there's no discount; only emit it
   // when it actually differs (matches our snapshot semantics).
   let listPrice: number | undefined;
   if (
+    hasPrice &&
     typeof offer.ListPrice === 'number' &&
     Number.isFinite(offer.ListPrice) &&
     offer.ListPrice > price + 0.01
@@ -423,7 +444,7 @@ export function parseCarrefourResponse(
   // -- Per-unit price + label ---------------------------------------------
   let unitPrice: number | undefined;
   let unitPricePer: string | undefined;
-  if (Array.isArray(product.pricePerUnit) && typeof product.pricePerUnit[0] === 'string') {
+  if (hasPrice && Array.isArray(product.pricePerUnit) && typeof product.pricePerUnit[0] === 'string') {
     const n = Number(product.pricePerUnit[0]);
     if (Number.isFinite(n) && n > 0) unitPrice = n;
   }
@@ -434,7 +455,7 @@ export function parseCarrefourResponse(
   }
 
   // -- Promotions ---------------------------------------------------------
-  const promotions = extractPromotions(offer);
+  const promotions = hasPrice ? extractPromotions(offer) : [];
 
   // -- Master catalog data (used to backfill `products` row on first scrape) -
   const productInfo: ProductInfo = {};

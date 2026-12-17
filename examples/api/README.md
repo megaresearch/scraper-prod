@@ -22,6 +22,9 @@ Each file is a complete response body — `data` + `meta` (and `pagination` for 
 | `runs-list.json`            | `GET /v1/runs?limit=10`                   | Mix of completed and one currently-running run                        |
 | `run-detail.json`           | `GET /v1/runs/:id`                        | Run detail with per-supermarket breakdown and top errors              |
 | `alerts-list.json`          | `GET /v1/alerts`                          | 3 incidents: down (open), blocked (acknowledged), drop (resolved)     |
+| `monitor-findings.json`     | `GET /v1/monitor/findings?day=2026-11-20` | Two rules: a new name mismatch, a new and a dismissed double mapping  |
+| `monitor-dismiss.json`      | `POST /v1/monitor/findings/:id/dismiss`   | A finding dismissed with its reason ("Está bien")                     |
+| `monitor-rules.json`        | `GET /v1/monitor/rules?days=30`           | Thresholds and dismissal stats of two rules                           |
 | `error-401.json`            | (any auth-required endpoint with bad key) | Missing/invalid API key                                               |
 | `error-404.json`            | `GET /v1/products/<bogus-uuid>`           | Resource not found                                                    |
 | `revista-items-all.json`    | `GET /v1/revistas/items`                  | Cross-magazine approved item with chain/magazine context              |
@@ -29,6 +32,7 @@ Each file is a complete response body — `data` + `meta` (and `pagination` for 
 | `revista-delete.json`       | `DELETE /v1/revistas/items/:id`           | Undo approval → pending                                               |
 | `revista-ean-collisions.json` | `GET /v1/revistas/ean-collisions`       | Same-EAN / distinct-product warning group                             |
 | `revista-duplicates.json`   | `GET /v1/revistas/duplicates`             | Same-mapping / same-day snapshot duplicate group (last 3 BA days)     |
+| `price-history.json`       | `GET /v1/price-history?days=3`            | Two series: a regular carried from the day before (offer shown alone) and a 29% jump of the regular |
 
 
 ## How to use during development

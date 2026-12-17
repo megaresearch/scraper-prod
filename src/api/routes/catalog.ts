@@ -21,6 +21,7 @@ import { getCatalogEans, invalidateCatalogCache, isBuiltInEan } from '../../shar
 import { enqueueDiscoveryJob } from '../../discovery/jobs.js';
 import { adaptersWithSearch } from '../../discovery/index.js';
 import type { TaxonomyEntry } from '../../shared/taxonomy.js';
+import { normalizeProductLabels } from '../../shared/productLabels.js';
 
 export const catalogRouter = Router();
 
@@ -141,10 +142,12 @@ catalogRouter.post('/eans', async (req: Request, res: Response) => {
     throw ApiError.badRequest(`EAN ${body.ean} is already part of the built-in catalog`);
   }
 
+  // Brand and category spelled as the listing does (src/shared/productLabels.ts):
+  // these become the product's labels when it is ingested.
   const { data, error } = await db
     .from('catalog_extra_eans')
     .upsert(
-      {
+      normalizeProductLabels({
         ean: body.ean,
         description_forms: body.descriptionForms,
         category: body.category ?? null,
@@ -154,7 +157,7 @@ catalogRouter.post('/eans', async (req: Request, res: Response) => {
         format: body.format ?? null,
         variety: body.variety ?? null,
         created_by: body.createdBy ?? null,
-      },
+      }),
       { onConflict: 'ean' },
     )
     .select('ean, description_forms, category, subcategory, brand, manufacturer, format, variety, created_at')

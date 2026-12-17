@@ -3,8 +3,10 @@
  *
  * Several Argentine supermarkets regionalize availability and price by the
  * shopper's location (VTEX Regionalization, branch/sucursal selection, etc.).
- * When a product comes back missing / price-less / out-of-stock in the default
- * zone, adapters retry the scrape from other zones using this list.
+ * The price always comes from the default zone. When the default zone does not
+ * list a product, adapters ask the zones of this list whether the chain sells it
+ * anywhere, only to tell "not in our zone" (`region_unavailable`) from "not in
+ * the catalog" (`product_not_found`); see `geo-retry.ts`.
  *
  * The list is intentionally small and spread across the country so we touch the
  * major chains' footprints (CABA, GBA, Córdoba, Rosario, Mendoza, Bahía Blanca,
@@ -62,13 +64,12 @@ export interface GeoRetryConfig {
   zones: Zone[];
 }
 
-// Sweep the whole default zone list by default. The previous cap of 5 only
-// reached the five most-populated zones (CABA, GBA-Oeste, La Plata, Córdoba,
-// Rosario), so products stocked ONLY in the south/Patagonia (Mendoza, Mar del
-// Plata, Bahía Blanca, Tucumán, Neuquén — zones 6-10) failed every day even
-// though geo-fallback was "on". The sweep only runs for products that already
-// failed the default zone, and region lookups are cached per (store, CP) for a
-// day, so the extra cost is bounded. Narrow it per-store via config.geoRetry.
+// Sweep the whole default zone list by default, so a product sold only in the
+// south/Patagonia (zones 6-10) still reads as "not in our zone" rather than
+// "not in the catalog". The sweep only runs for products the default zone does
+// not list, stops at the first zone that lists them, and region lookups are
+// cached per (store, CP) for a day, so the extra cost is bounded. Narrow it
+// per-store via config.geoRetry.
 const DEFAULTS = { enabled: true, maxZonesToTry: DEFAULT_ZONES.length } as const;
 
 /**

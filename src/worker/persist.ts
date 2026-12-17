@@ -11,6 +11,8 @@ import type { Logger } from '../shared/logger.js';
 import type { ScrapeResult } from '../adapters/types.js';
 import type { ClassifiedError } from './classifyError.js';
 import { flattenPromotions } from './promotions.js';
+import { loadLastKnownRegular } from '../shared/regularHistory.js';
+import { decideWebRegular, isWebSource, pageUnread, webOfferSignal } from '../shared/regularPolicy.js';
 
 // =============================================================================
 // Types matching DB rows we read
@@ -132,6 +134,9 @@ export interface RecordJobSuccessArgs {
   jobExecutionId: string;
   scrapeRunId: string | null;
   supermarketProductId: string;
+  /** Chain and product of the mapping: needed to look up the last regular (decision 3). */
+  supermarketId?: string;
+  productId?: string;
   result: ScrapeResult;
   durationMs: number;
   logger?: Logger;
@@ -148,7 +153,6 @@ export async function recordJobSuccess(
 ): Promise<void> {
   const { jobExecutionId, scrapeRunId, supermarketProductId, result, durationMs } = args;
   const finishedAt = new Date().toISOString();
-  const flat = flattenPromotions(result.promotions, result.price);
 
   // A successful scrape can still report the product as NOT purchasable
   // (`inStock === false`). We must NOT persist its price in that case: several
@@ -161,6 +165,47 @@ export async function recordJobSuccess(
   // the original site response is still auditable.
   const outOfStock = result.inStock === false;
 
+  // Decision 3, in every chain: when the page shows only the offer (an offer
+  // badge without the struck price, or the struck price's page unread), the
+  // regular is the last one known in the chain (30 days), or empty. The
+  // history is read only when there is such a signal.
+  let listPrice = result.listPrice;
+  const regularMarks: Record<string, unknown> = {};
+  const rawData = result.rawData as Record<string, unknown> | undefined;
+  const webPrice = {
+    price: result.price,
+    listPrice,
+    promotions: result.promotions,
+    pageUnread: pageUnread(rawData),
+  };
+  if (
+    !outOfStock &&
+    args.productId &&
+    args.supermarketId &&
+    isWebSource(rawData?.source) &&
+    webOfferSignal(webPrice) !== null
+  ) {
+    try {
+      const history = await loadLastKnownRegular({
+        productId: args.productId,
+        supermarketId: args.supermarketId,
+      });
+      const decision = decideWebRegular({ ...webPrice, history });
+      if (decision.kind === 'from_history') {
+        listPrice = decision.listPrice;
+        regularMarks.regular_from_history = decision.mark;
+      } else if (decision.kind === 'missing') {
+        regularMarks.regular_missing = true;
+      }
+    } catch (err) {
+      args.logger?.warn({ err }, 'regular history lookup failed; keeping the scraped regular');
+    }
+  }
+  // An offer the adapter saw but doesn't price yet (La Reina, La Genovesa):
+  // a mark for the monitoring rule, out of stock or not, never a price.
+  if (result.unparsedOffer) regularMarks.unparsed_offer = result.unparsedOffer;
+  const flat = flattenPromotions(result.promotions, result.price, listPrice);
+
   // 1. price_snapshots row
   const snapshotInsert = db.from('price_snapshots').insert({
     supermarket_product_id: supermarketProductId,
@@ -168,7 +213,7 @@ export async function recordJobSuccess(
     scraped_at: finishedAt,
     status: outOfStock ? 'out_of_stock' : 'ok',
     price: outOfStock ? null : result.price,
-    list_price: outOfStock ? null : (result.listPrice ?? null),
+    list_price: outOfStock ? null : (listPrice ?? null),
     unit_price: outOfStock ? null : (result.unitPrice ?? null),
     unit_price_per: outOfStock ? null : (result.unitPricePer ?? null),
     in_stock: result.inStock,
@@ -181,6 +226,7 @@ export async function recordJobSuccess(
     raw_data: {
       ...(result.rawData ?? {}),
       zoneUsed: result.zoneUsed ?? 'default',
+      ...regularMarks,
     },
     offer_price_1: outOfStock ? null : flat.offer_price_1,
     offer_price_2: outOfStock ? null : flat.offer_price_2,

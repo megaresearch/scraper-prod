@@ -41,9 +41,16 @@ const EnvSchema = z.object({
   // OPENAI_API_KEY is optional at startup (smoke tests run without it); the
   // revista pipeline asserts it's present when it actually runs.
   OPENAI_API_KEY: z.string().optional().default(''),
-  REVISTA_VISION_MODEL: z.string().default('gpt-4o'),
-  REVISTA_JUDGE_MODEL: z.string().default('gpt-4o-mini'),
-  REVISTA_EMBEDDING_MODEL: z.string().default('text-embedding-3-small'),
+  // OpenAI retires gpt-4o and gpt-4o-mini on 2027-01-14 (its replacement for
+  // both is gpt-6-luna). The pages are read with gpt-6.2-sol, OpenAI's
+  // price/quality pick, at about gpt-4o's per-token price; gpt-6-luna judges the
+  // matches. Both are reasoning models: send no temperature or max_tokens, and
+  // keep using response_format (structured outputs), not function calling.
+  // Embeddings are computed per run and never stored, so the embedding model can
+  // change without re-indexing anything.
+  REVISTA_VISION_MODEL: z.string().default('gpt-6.2-sol'),
+  REVISTA_JUDGE_MODEL: z.string().default('gpt-6-luna'),
+  REVISTA_EMBEDDING_MODEL: z.string().default('text-embedding-3-large'),
   // Minimum judge confidence to queue a match for human review. Low on purpose:
   // the human is the real filter — we'd rather a person dismiss a dud in a
   // second than silently drop a real match.
@@ -72,6 +79,21 @@ const EnvSchema = z.object({
     .transform((v) => v === 'true'),
   // Weekly cron for the promos check (evaluated in TZ). Default: Mondays 05:00.
   PROMOS_CRON: z.string().default('0 5 * * 1'),
+
+  // Monitoring (src/monitor/, docs/MONITOREO.md): data-quality rules over what
+  // the client receives. A pass runs when each run is finalized, after its
+  // incidents; after the day's main run it sends the daily summary. Another,
+  // the control pass, runs on MONITOR_CRON, before the client's 10:30
+  // extraction; it sends the summary only if it had not gone out that day.
+  // Enabled by default so deploying the code turns it on; 'false' turns both
+  // passes and the summary off.
+  MONITOR_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Control pass, evaluated in TZ. Default 10:00, with margin before the 10:30
+  // extraction. It is also the summary's fallback time.
+  MONITOR_CRON: z.string().default('0 10 * * *'),
 
   // Observability
   SENTRY_DSN: z.string().optional().default(''),

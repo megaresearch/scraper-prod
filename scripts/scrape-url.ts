@@ -36,6 +36,7 @@ async function main(): Promise<void> {
       externalId: result.externalId,
       alreadyExisted: result.alreadyExisted,
       scrape: result.scrape,
+      ...(result.mappingWarning ? { mappingWarning: result.mappingWarning } : {}),
     },
     'done',
   );

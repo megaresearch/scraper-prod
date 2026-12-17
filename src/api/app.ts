@@ -28,7 +28,9 @@ import { catalogRouter } from './routes/catalog.js';
 import { revistasRouter } from './routes/revistas.js';
 import { inStoreRouter } from './routes/inStore.js';
 import { promosRouter } from './routes/promos.js';
+import { priceHistoryRouter } from './routes/priceHistory.js';
 import { telegramRouter } from './routes/telegram.js';
+import { monitorRouter } from './routes/monitor.js';
 
 export function buildApp(): Express {
   const app = express();
@@ -73,10 +75,13 @@ export function buildApp(): Express {
   app.use('/v1/snapshots', snapshotsRouter);
   app.use('/v1/runs', runsRouter);
   app.use('/v1/alerts', alertsRouter);
+  app.use('/v1/monitor', monitorRouter);
   app.use('/v1/data', dataRouter);
   app.use('/v1/catalog', catalogRouter);
   app.use('/v1/revistas', revistasRouter);
   app.use('/v1/in-store', inStoreRouter);
+  // Price history with the price rules marked (#7). Panel-only.
+  app.use('/v1/price-history', priceHistoryRouter);
   // Bank/card promotions — isolated module, promos-scoped keys only. See
   // src/api/routes/promos.ts and docs/BANK_PROMOS.md.
   app.use('/v1/promos', promosRouter);

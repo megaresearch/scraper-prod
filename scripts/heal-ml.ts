@@ -29,6 +29,7 @@ import { db } from '../src/shared/db.js';
 import { logger } from '../src/shared/logger.js';
 import { mercadolibreAdapter } from '../src/adapters/mercadolibre.js';
 import type { ScrapeContext } from '../src/adapters/types.js';
+import { normalizeProductLabels } from '../src/shared/productLabels.js';
 
 const UNKNOWN = 'Unknown product';
 const REQUEST_DELAY_MS = 400; // be gentle with the ML API
@@ -129,7 +130,7 @@ async function main(): Promise<void> {
     if (apply) {
       const patch: Record<string, unknown> = { name };
       if (brand) patch.brand = brand;
-      const { error } = await db.from('products').update(patch).eq('id', o.productId);
+      const { error } = await db.from('products').update(normalizeProductLabels(patch)).eq('id', o.productId);
       if (error) {
         console.log(`   ! update failed: ${error.message}`);
       } else {

@@ -37,7 +37,8 @@
       "status": "approved",
       "note": null,
       "reviewed_by": "ana",
-      "reviewed_at": "2026-07-20T15:00:00.000Z"
+      "reviewed_at": "2026-07-20T15:00:00.000Z",
+      "regular_choice": null
     }
   ],
   "pagination": { "page": 1, "limit": 25, "total": 1, "totalPages": 1 },

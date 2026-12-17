@@ -14,6 +14,8 @@
  *     JSON-LD price, so another seller's pricing elsewhere on the page can't leak.
  */
 
+import { ScrapeError } from '../shared/errors.js';
+
 /** The offer a MercadoLibre PDP is displaying. */
 export interface MlPdpOffer {
   itemId: string | undefined;
@@ -95,6 +97,39 @@ export function parseMlPdp(html: string): MlPdpOffer | null {
   if (ld.product.name) offer.name = ld.product.name;
   if (image) offer.imageUrl = image;
   return offer;
+}
+
+/**
+ * Check that the PDP shows the tracked seller's own offer; throw otherwise.
+ *
+ * - No seller read off the page: the tracking blob moved or changed, so the
+ *   page could not be read (`selector_failed`). It says nothing about who
+ *   sells the product, and would otherwise turn every product into "not found"
+ *   the day ML changes its markup.
+ * - Another seller: ML ignores the `item_id` pin when that listing is gone or
+ *   paused and shows whoever wins the catalog. Still `product_not_found`
+ *   (what the client should see is pending a decision), with a message that
+ *   says another seller sells it.
+ */
+export function assertPdpSeller(
+  offer: MlPdpOffer,
+  expected: { id: number; name: string },
+  where: { url: string; pinnedItemId: string | undefined },
+): void {
+  if (offer.sellerId === undefined) {
+    throw new ScrapeError(
+      'selector_failed',
+      `MercadoLibre PDP: could not read which seller the page shows (no item_id/seller_id ` +
+        `tracking blob) at ${where.url}`,
+    );
+  }
+  if (offer.sellerId !== expected.id) {
+    throw new ScrapeError(
+      'product_not_found',
+      `MercadoLibre: sold by another seller (seller ${offer.sellerId}, item ${offer.itemId ?? '?'}), ` +
+        `not ${expected.name}; ML did not show the pinned listing ${where.pinnedItemId ?? '(no item_id)'}`,
+    );
+  }
 }
 
 /**

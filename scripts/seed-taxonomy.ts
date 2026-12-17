@@ -29,6 +29,7 @@ import { db } from '../src/shared/db.js';
 import { logger } from '../src/shared/logger.js';
 import { getCatalogEans, isBuiltInEan } from '../src/shared/catalog.js';
 import { MARCA_TO_FABRICANTE, type TaxonomyEntry } from '../src/shared/taxonomy.js';
+import { normalizeProductLabels } from '../src/shared/productLabels.js';
 
 /** Columns we mirror from the catalog onto the master row. */
 const FIELDS = [
@@ -55,9 +56,13 @@ interface ProductRow {
   description_forms: string | null;
 }
 
-/** The canonical value for each column, from a catalog entry. */
+/**
+ * The canonical value for each column, from a catalog entry. Brand and category
+ * are spelled as the listing does (src/shared/productLabels.ts), so a catalog
+ * extra typed "Ayudin" lands as "AYUDÍN".
+ */
 function canonicalValues(tax: TaxonomyEntry): Record<Field, string | null> {
-  return {
+  return normalizeProductLabels({
     category: tax.category || null,
     subcategory: tax.subcategory || null,
     manufacturer: tax.manufacturer || null,
@@ -65,7 +70,7 @@ function canonicalValues(tax: TaxonomyEntry): Record<Field, string | null> {
     format: tax.format || null,
     variety: tax.variety || null,
     description_forms: tax.descriptionForms || null,
-  };
+  });
 }
 
 /**

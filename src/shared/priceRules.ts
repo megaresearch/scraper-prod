@@ -11,15 +11,18 @@
  *                               decision 6) against the previous day with a
  *                               regular, up or down.
  *   regular_drop_without_offer  Precio_Regular drops more than `dropPct` (10 %)
- *                               and the day has no struck price, no offer price
- *                               and no product promotion: the offer went out as
- *                               the regular (#2, Poett aerosol in Maxi Carrefour).
+ *                               and the day has no struck price, no product offer
+ *                               price and no product promotion: the offer went out
+ *                               as the regular (#2, Poett aerosol in Maxi
+ *                               Carrefour). A card or loyalty price does not count.
  *   regular_inferred            The source showed only the offer, so the row
  *                               carries the last regular known in the chain
  *                               (raw_data.regular_from_history) or no regular at
  *                               all (raw_data.regular_missing). Decision 3: every
  *                               such row is flagged for review.
- *   offer_not_below_regular     An offer price equal to or above the regular.
+ *   offer_not_below_regular     An offer price equal to or above the regular. Not
+ *                               interest-free installments, priced at the selling
+ *                               price on purpose.
  *   far_from_peers              The price is `peerDeviationPct` (50 %) or more away
  *                               from the median of the other chains of the same
  *                               channel family (supermarkets vs wholesalers) that
@@ -45,11 +48,11 @@
  * finding says which rules marked it.
  */
 
-import { isSecondaryPromo } from '../adapters/promoOrder.js';
+import { isInstallmentsPromo, isSecondaryPromo } from '../adapters/promoOrder.js';
 import { DROP_REVIEW_PCT } from './regularPolicy.js';
 
 /** Version of the rules and their defaults. Bump on any change of either. */
-export const PRICE_RULES_VERSION = 1;
+export const PRICE_RULES_VERSION = 2;
 
 /** Decision 6: a regular that changes more than this % against the previous day. */
 export const REGULAR_JUMP_PCT = 20;
@@ -390,7 +393,10 @@ export function checkRegularDropWithoutOffer(
   if (point.regularFromHistory) return null;
   const drop = ((prev - cur) / prev) * 100;
   if (drop <= dropPct) return null;
-  if (finite(point.offer) || finite(point.offer2)) return null;
+  // A card or loyalty price in Precio_c_Oferta_2 does not explain a lower shelf regular.
+  const promo2 = point.promotions?.[1]?.trim();
+  const secondary2 = !!promo2 && !isProductPromotion(promo2);
+  if (finite(point.offer) || (finite(point.offer2) && !secondary2)) return null;
   if (promotionExplainsDrop(point)) return null;
   return {
     rule: 'regular_drop_without_offer',
@@ -457,7 +463,10 @@ export function checkOfferNotBelowRegular(point: PricePoint): PriceFlag | null {
   if (regular === null) return null;
   const offers: Array<[number, 'offer' | 'offer2']> = [];
   if (finite(point.offer) && point.offer > 0) offers.push([point.offer, 'offer']);
-  if (finite(point.offer2) && point.offer2 > 0) offers.push([point.offer2, 'offer2']);
+  // Interest-free installments cost the selling price: not an inverted offer.
+  const promo2 = point.promotions?.[1]?.trim();
+  const installments2 = !!promo2 && isInstallmentsPromo({ description: promo2 });
+  if (finite(point.offer2) && point.offer2 > 0 && !installments2) offers.push([point.offer2, 'offer2']);
   const hit = offers.find(([o]) => o >= regular - EPS);
   if (!hit) return null;
   return {

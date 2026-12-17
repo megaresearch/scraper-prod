@@ -2,7 +2,7 @@
  * Why a row's promotion columns change when they are recomputed with today's
  * slot rule (src/adapters/promoOrder.ts). Pure, for the backfill's report.
  */
-import { isLoyaltyPromo, isPaymentPromo } from '../../src/adapters/promoOrder.js';
+import { isInstallmentsPromo, isLoyaltyPromo, isPaymentPromo } from '../../src/adapters/promoOrder.js';
 import type { Promotion } from '../../src/adapters/types.js';
 
 export type PromoCols = {
@@ -20,8 +20,12 @@ export type PromoChangeKind =
   | 'loyalty_to_p2'
   /** A loyalty deal leaves Promoción_1 and both columns: a card the site listed first takes Promoción_2. */
   | 'loyalty_dropped'
-  /** A loyalty deal already in Promoción_2, or out of the slots, loses its price or unit discount. */
+  /** A loyalty deal already in Promoción_2, or out of the slots, loses its price or unit discount (the 15/12 rule). */
   | 'loyalty_unpriced'
+  /** Same texts, the card, loyalty or installments deal in Promoción_2 gets its price (each slot priced from its own promotion). */
+  | 'secondary_priced'
+  /** Installments with interest leave Promoción_2: they are not a benefit. */
+  | 'installments_dropped'
   /** Two product deals: the second takes Promoción_2 from the card or loyalty deal. */
   | 'secondary_dropped'
   /** Any other change of slot text (rows stored before the earlier ordering fix). */
@@ -54,6 +58,22 @@ export function classifyPromoChange(before: PromoCols, after: PromoCols, promoti
   if (b1 === 'card' && after.promotion_1 === null) return 'card_p1_to_p2';
   if (b1 === 'loyalty') return after.promotion_2 === before.promotion_1 ? 'loyalty_to_p2' : 'loyalty_dropped';
   if ((b2 === 'card' || b2 === 'loyalty') && a2 === 'primary') return 'secondary_dropped';
+  if (
+    before.promotion_2 !== null &&
+    isInstallmentsPromo({ description: before.promotion_2 }) &&
+    after.promotion_2 !== before.promotion_2
+  ) {
+    return 'installments_dropped';
+  }
+  if (
+    (b2 === 'card' || b2 === 'loyalty') &&
+    before.promotion_1 === after.promotion_1 &&
+    before.promotion_2 === after.promotion_2 &&
+    before.offer_price_2 === null &&
+    after.offer_price_2 !== null
+  ) {
+    return 'secondary_priced';
+  }
   const pricesMoved = !near(before.offer_price_2, after.offer_price_2) || !near(before.unit_discount, after.unit_discount);
   if (b2 === 'loyalty' || (pricesMoved && promotions.some(isLoyaltyPromo))) return 'loyalty_unpriced';
 

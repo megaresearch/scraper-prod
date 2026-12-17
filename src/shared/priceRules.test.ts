@@ -199,6 +199,16 @@ describe('checkRegularDropWithoutOffer', () => {
       checkRegularDropWithoutOffer(prev, point('2026-11-02', { regular: 850, promotions: [promo, null], ...over }));
     expect(at('2do al 70%', { offer: 553 })).toBeNull();
     expect(at('25% Tarjeta Carrefour')).not.toBeNull();
+    // The card's own price in Precio_c_Oferta_2 does not explain it either.
+    expect(
+      checkRegularDropWithoutOffer(
+        prev,
+        point('2026-11-02', { regular: 850, offer2: 722.5, promotions: [null, 'Tarjeta Carrefour 15%'] }),
+      ),
+    ).not.toBeNull();
+    expect(
+      checkRegularDropWithoutOffer(prev, point('2026-11-02', { regular: 850, offer2: 553, promotions: ['25%', '2do al 70%'] })),
+    ).toBeNull();
     // On the web, a product promotion without a price is an offer badge, in any chain.
     expect(at('Folleto Maxi')).not.toBeNull();
     expect(at('En oferta')).not.toBeNull();

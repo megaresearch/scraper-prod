@@ -293,11 +293,10 @@ async function fetchVtex<T>(
  * Teasers are CONDITIONAL offers — "pay with Tarjeta Cencosud", "2do al 70%", a
  * site-wide campaign — NOT the cash shelf price. The real unconditional cash
  * discount is already captured by `Price` (effective) vs `ListPrice`
- * (struck-through), so a teaser must NEVER populate the offer-price /
- * unit-discount columns; otherwise a card/campaign teaser leaks into the export
- * as the product's sale price. We therefore keep teasers as INFORMATIONAL
- * promotions only (their type + Name fill Promocion_1/2) and emit no
- * `discountPct`/`offerPrice` — mirroring Coto's payment-method convention.
+ * (struck-through), so a teaser never sets the product's price. We keep
+ * teasers as text only (their type + Name) and emit no
+ * `discountPct`/`offerPrice`: the worker puts a card teaser in Promoción_2 and
+ * prices each slot from its text (src/worker/promotions.ts).
  */
 function extractPromotions(offer: VtexCommertialOffer): Promotion[] {
   const out: Promotion[] = [];

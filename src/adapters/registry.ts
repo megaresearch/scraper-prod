@@ -86,6 +86,11 @@ export function marksUnreadPriceBlock(supermarketId: string): boolean {
   return adapters.get(supermarketId)?.marksUnreadPriceBlock === true;
 }
 
+/** Since when the chain's rows carry that mark in production (ISO instant), or null. */
+export function unreadPriceBlockMarkedSince(supermarketId: string): string | null {
+  return adapters.get(supermarketId)?.marksUnreadPriceBlockSince ?? null;
+}
+
 export interface AdapterCapabilities {
   hasAdapter: boolean;
   hasSearch: boolean;

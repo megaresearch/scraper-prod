@@ -22,7 +22,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isLoyaltyPromo, isPaymentPromo, isSecondaryPromo } from '../adapters/promoOrder.js';
+import { isLoyaltyPromo, isPaymentPromo } from '../adapters/promoOrder.js';
 import { judgePromoHealth } from '../shared/promoHealth.js';
 import type { Severity } from '../alerts/notify.js';
 import {
@@ -987,14 +987,13 @@ const cardInPromo1: MonitorRule = {
   },
 };
 
-const PERCENT_RE = /\d+(?:[.,]\d+)?\s*%/;
-
 const promoWithoutPrice: MonitorRule = {
   meta: {
     id: 'promo_without_price',
     title: 'Promoción sin precio',
     group: 'promociones',
-    description: 'Una promoción del producto con porcentaje, y Precio_c/Oferta 1 vacío.',
+    description:
+      'Promoción_1 o Promoción_2 con texto y su Precio_c/Oferta vacío: cada promoción va con su precio, también las de tarjeta y de clientes.',
     request: '#1',
     notify: 'summary',
     severity: 'info',
@@ -1003,12 +1002,23 @@ const promoWithoutPrice: MonitorRule = {
   },
   evaluate(input, ctx) {
     return perProduct('promo_without_price', input.rows, ctx, (row) => {
-      if (row.status !== 'ok' || row.offer1 != null || !row.promo1) return null;
-      if (isSecondaryPromo({ type: 'unknown', description: row.promo1 })) return null;
-      if (!PERCENT_RE.test(row.promo1)) return null;
+      if (row.status !== 'ok') return null;
+      const missing = [
+        row.promo1 && row.offer1 == null ? { slot: 1, promo: row.promo1 } : null,
+        row.promo2 && row.offer2 == null ? { slot: 2, promo: row.promo2 } : null,
+      ].filter((m): m is { slot: number; promo: string } => m !== null);
+      if (missing.length === 0) return null;
       return {
-        reason: `${quote(row.promo1)} tiene porcentaje y Precio_c/Oferta 1 va vacío (regular ${money(row.regular)}).`,
-        values: { promotion_1: row.promo1, regular: row.regular, zone: row.zone },
+        reason: `${missing
+          .map((m) => `Promoción_${m.slot} ${quote(m.promo)} va sin Precio_c/Oferta ${m.slot}`)
+          .join('; ')} (regular ${money(row.regular)}).`,
+        values: {
+          promotion_1: row.promo1,
+          promotion_2: row.promo2,
+          slots: missing.map((m) => m.slot),
+          regular: row.regular,
+          zone: row.zone,
+        },
       };
     });
   },

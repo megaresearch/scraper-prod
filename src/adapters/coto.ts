@@ -333,8 +333,9 @@ function cotoPaymentPromo(entry: unknown): Promotion | null {
   else if (cuotas) description = `${cuotas} cuotas`;
   else description = 'Descuento con medio de pago';
 
-  // Financing is not a price cut, so no discountPct/offerPrice — this is
-  // informational (it fills Promocion_1/2, never the offer price columns).
+  // Financing is not a price cut, so no discountPct/offerPrice. The worker puts
+  // it in Promoción_2 at the selling price when it is interest-free, and leaves
+  // it out of the slots otherwise (src/worker/promotions.ts).
   return { type: 'payment_method', description, raw: entry };
 }
 

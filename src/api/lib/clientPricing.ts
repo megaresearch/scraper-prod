@@ -74,7 +74,11 @@ export interface PriceDataItem {
    * with Promocion_1 empty). Empty when there is neither.
    */
   Precio_c_Oferta_1: string;
-  /** Price under Promocion_2 when it is a 2nd product promo. Empty for a card or loyalty promo. */
+  /**
+   * Price under Promocion_2, whatever its kind: a card or loyalty percentage off
+   * the selling price, interest-free installments at the selling price. Empty
+   * only when Promocion_2 is.
+   */
   Precio_c_Oferta_2: string;
   /**
    * The product's own promo. Empty when it has none, even with a card or

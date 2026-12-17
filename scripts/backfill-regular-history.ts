@@ -11,9 +11,11 @@
  *   - web rows whose page with the struck price was not read, more than 3 %
  *     below the last regular. Rows of a chain whose adapter marks unread
  *     pages (`marksUnreadPriceBlock`, today Super Mami) written before the
- *     adapter marked them count as unread when they carry, without a struck price,
- *     the same price that was the offer on the previous row, at most 3 days
- *     before.
+ *     adapter marked them in production (`marksUnreadPriceBlockSince`) count
+ *     as unread when they carry, without a struck price, the same price that
+ *     was the offer on the previous row, at most 3 days before. Later rows
+ *     without the mark had their page read and stay as they are
+ *     (scripts/lib/unreadInference.ts).
  *
  * Every chain by default, and the rows of paused mappings too: they do not
  * reach the client today, but would come back uncorrected if the mapping is
@@ -67,7 +69,8 @@ import {
   type RegularCandidate,
   type RegularDecision,
 } from '../src/shared/regularPolicy.js';
-import { marksUnreadPriceBlock } from '../src/adapters/registry.js';
+import { marksUnreadPriceBlock, unreadPriceBlockMarkedSince } from '../src/adapters/registry.js';
+import { countsAsUnread, type PrevPrice } from './lib/unreadInference.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -214,33 +217,11 @@ async function loadChain(chain: string): Promise<{ rows: Row[]; mappingBySp: Map
   return { rows, mappingBySp };
 }
 
-/** The product's previous web row with a price, as this run leaves it (its regular may be inferred). */
-interface PrevPrice {
-  scrapedAt: string;
-  price: number;
-  regular: number | null;
-}
-
-const UNREAD_CARRY_DAYS = 3;
-
-/**
- * A chain that marks unread pages (Super Mami), before its adapter did: the
- * row carries, without a struck price, the price that was the offer on the
- * previous row.
- */
-function unreadBeforeMark(row: Row, price: number, listPrice: number | null, prev: PrevPrice | null): boolean {
-  if (row.pb === 'unread') return true;
-  if (listPrice != null || !prev || prev.regular == null || !(prev.regular > prev.price + 0.005)) return false;
-  if (Math.abs(prev.price - price) > 0.005) return false;
-  const days = (Date.parse(row.scraped_at) - Date.parse(prev.scrapedAt)) / 86_400_000;
-  return days > 0 && days <= UNREAD_CARRY_DAYS;
-}
-
 function decide(
   row: Row,
   history: KnownRegular | null,
   prev: PrevPrice | null,
-  marksUnread: boolean,
+  unread: { marks: boolean; since: string | null },
 ): Exclude<RegularDecision, { kind: 'as_scraped' }> | null {
   if (row.status !== 'ok' || row.rfh != null || row.rm === true || row.rfr != null) return null;
   const price = num(row.price);
@@ -252,7 +233,15 @@ function decide(
   }
   if (!isWebSource(row.source)) return null;
   const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
-  const pageUnread = row.pb === 'unread' || (marksUnread && unreadBeforeMark(row, price, listPrice, prev));
+  const pageUnread = countsAsUnread({
+    priceBlock: row.pb,
+    scrapedAt: row.scraped_at,
+    price,
+    listPrice,
+    prev,
+    marksUnread: unread.marks,
+    markedSince: unread.since,
+  });
   const web = { price, listPrice, promotions, pageUnread };
   const d: RegularDecision = decideWebRegular({ ...web, history });
   if (d.kind !== 'as_scraped') return d;
@@ -384,6 +373,9 @@ async function main(): Promise<void> {
     // From the adapter, not from the rows: before the adapter that marks them
     // is deployed, the chain has no marked row at all.
     const marksUnread = marksUnreadPriceBlock(chain) || rows.some((r) => r.pb === 'unread');
+    // After this instant a row without the mark had its page read (17/12/2026:
+    // 41 Super Mami rows of that day were inferred unread before this check).
+    const unread = { marks: marksUnread, since: unreadPriceBlockMarkedSince(chain) };
     const byProduct = new Map<string, Row[]>();
     for (const row of rows) {
       const m = mappingBySp.get(row.supermarket_product_id);
@@ -422,7 +414,7 @@ async function main(): Promise<void> {
         if (staleId !== null && proves.get(staleId) === false) {
           // Decided again, without its flag and with no struck price (it had none: the flag says so).
           const fresh: Row = { ...row, rfh: null, list_price: null };
-          const again = decide(fresh, history, prev, marksUnread);
+          const again = decide(fresh, history, prev, unread);
           const sameMark = again?.kind === 'from_history' && again.mark.snapshot_id === staleId;
           const isDrop = again?.kind === 'from_history' && again.mark.reason === 'drop_without_struck';
           if (isDrop) {
@@ -455,7 +447,7 @@ async function main(): Promise<void> {
             row.offer_price_1 = offerPrice1;
           }
         }
-        const decision = inWindow ? decide(row, history, prev, marksUnread) : null;
+        const decision = inWindow ? decide(row, history, prev, unread) : null;
         let regularAfter = num(row.list_price);
         if (
           decision &&

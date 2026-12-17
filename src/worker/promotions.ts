@@ -14,7 +14,7 @@
  * crash the whole snapshot insert.
  */
 
-import { clientPromoSlots, isSecondaryPromo } from '../adapters/promoOrder.js';
+import { clientPromoSlots, isInstallmentsPromo, isSecondaryPromo } from '../adapters/promoOrder.js';
 import type { Promotion } from '../adapters/types.js';
 
 export interface FlatPromotions {
@@ -84,6 +84,66 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** "3 cuotas de $1476.33", "6 cuotas fijas de $ 1.234,56". */
+const INSTALLMENTS_AMOUNT_RE = /(\d{1,2})\s*cuotas?\s*(?:fijas\s*)?de\s*\$\s*(\d[\d.,]*)/i;
+const INTEREST_FREE_RE = /sin\s+inter[eé]s/i;
+
+/** A money amount as the sites write it: "1476.33", "1.476,33", "1.476", "1476,33". */
+function parseMoney(raw: string): number | null {
+  let t = raw.replace(/[.,]$/, '');
+  if (t.includes('.') && t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (t.includes(',')) t = t.replace(',', '.');
+  else if (/^\d{1,3}(?:\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+  const v = Number(t);
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/**
+ * Whether an installments deal costs no more than the selling price: "sin
+ * interés" in the text, or the number of installments times their amount not
+ * above the price (a cent per installment of rounding). Coto prices its
+ * installments on the price after its own discount, so a total below the
+ * selling price is interest-free too. Null when the text does not say.
+ */
+export function installmentsInterestFree(
+  description: string | null | undefined,
+  sellingPrice: number,
+): boolean | null {
+  if (!description) return null;
+  if (INTEREST_FREE_RE.test(description)) return true;
+  const m = INSTALLMENTS_AMOUNT_RE.exec(description);
+  if (!m || !Number.isFinite(sellingPrice) || sellingPrice <= 0) return null;
+  const count = Number(m[1]);
+  const amount = parseMoney(m[2]!);
+  if (!Number.isInteger(count) || count < 1 || amount === null) return null;
+  return count * amount <= sellingPrice + 0.01 * count + 0.005;
+}
+
+/** "Tarjeta Carrefour 15%", "35% Off Tarjeta Carrefour o Cuenta digital". Not "Hasta 40%". */
+const TEXT_PCT_RE = /(?<!hasta\s{0,3})(?:^|[^\d.,])(\d{1,2}(?:[.,]\d+)?)\s*%/i;
+
+/**
+ * The discount of a card, account or loyalty deal that only states it in its
+ * text, as a percentage (0-100). Null when there is none. Not used for product
+ * deals: a product text with a percentage can be "25% más gratis".
+ */
+export function textDiscountPct(description: string | null | undefined): number | null {
+  if (!description) return null;
+  const m = TEXT_PCT_RE.exec(description);
+  if (!m) return null;
+  const pct = num(m[1]!);
+  return Number.isFinite(pct) && pct > 0 && pct < 100 ? pct : null;
+}
+
+/** Installments and nothing else: no discount of their own ("20% y 6 cuotas sin interés" has one). */
+function onlyInstallments(promo: Promotion): boolean {
+  return (
+    isInstallmentsPromo(promo) &&
+    !(promo.discountPct != null && promo.discountPct > 0) &&
+    textDiscountPct(promo.description) === null
+  );
+}
+
 /**
  * Convert an adapter discount percentage (0-100) into a fraction (0-1), clamped
  * to a sane range. Returns null for missing/zero/negative/NaN input.
@@ -97,8 +157,9 @@ export function discountPctToFraction(
 
 /**
  * Flatten the promotions array into the discrete columns the client expects.
- * Computes offer prices from discount percentages (or absolute amounts) when
- * available. All outputs are bounded so they always fit their DB columns.
+ * Each slot gets the price of its own promotion, whatever its kind: a promotion
+ * in Promoción_1 or Promoción_2 comes with its Precio_c_Oferta. All outputs are
+ * bounded so they always fit their DB columns.
  */
 export function flattenPromotions(
   promotions: Promotion[] | undefined,
@@ -108,7 +169,10 @@ export function flattenPromotions(
   // Primaries (product deals) first; a card or loyalty deal only in slot 2,
   // and only when there is no second primary. With only secondaries, slot 1
   // stays empty (see clientPromoSlots).
-  const promos = promotions ?? [];
+  // Installments with interest are not a benefit: they go in no slot.
+  const promos = (promotions ?? []).filter(
+    (p) => !(onlyInstallments(p) && installmentsInterestFree(p.description, regularPrice) === false),
+  );
   const { promo1: p1, promo2: p2 } = clientPromoSlots(promos);
 
   // `regularPrice` is the selling price. With a struck price above it, the
@@ -122,9 +186,15 @@ export function flattenPromotions(
   const notBelowSelling = (offer: number): number =>
     struck !== null ? Math.max(offer, round2(regularPrice)) : offer;
 
-  // The same math for a primary in either slot. A secondary never gets a price.
+  // The same math for any promotion in either slot. Two differences for a
+  // card, account or loyalty deal: its percentage comes off the selling price
+  // even under a struck price (the card discount is taken off what the shopper
+  // pays: Carrefour's cart, 17/12/2026), and it may state the percentage only
+  // in its text ("Tarjeta Carrefour 15%").
   const computeOfferPrice = (promo: Promotion | null): number | null => {
-    if (!promo || isSecondaryPromo(promo)) return null;
+    if (!promo) return null;
+    const secondary = isSecondaryPromo(promo);
+    const floor = (offer: number): number => (secondary ? offer : notBelowSelling(offer));
     // Prefer the exact discounted price when the site published it directly
     // (e.g. Coto's `precioDescuento`) — no rounding from a percentage.
     if (
@@ -137,10 +207,10 @@ export function flattenPromotions(
     // discountPct is a percentage (0-100) -> convert to a fraction for math.
     if (promo.discountPct != null && promo.discountPct > 0) {
       const frac = Math.min(promo.discountPct / 100, 1);
-      return notBelowSelling(Math.max(0, round2(regularPrice * (1 - frac))));
+      return floor(Math.max(0, round2(regularPrice * (1 - frac))));
     }
     if (promo.discountAmount != null && promo.discountAmount > 0) {
-      return notBelowSelling(Math.max(0, round2(regularPrice - promo.discountAmount)));
+      return floor(Math.max(0, round2(regularPrice - promo.discountAmount)));
     }
     // A multi-unit deal without a price: the unit price buying the deal's
     // quantity, on the regular price. With a struck price too, the lower of
@@ -149,6 +219,17 @@ export function flattenPromotions(
     if (factor !== null && regularPrice > 0) {
       const unit = round2((struck ?? regularPrice) * factor);
       return struck !== null ? Math.min(unit, round2(regularPrice)) : unit;
+    }
+    if (secondary) {
+      const pct = textDiscountPct(promo.description);
+      if (pct !== null) return Math.max(0, round2(regularPrice * (1 - pct / 100)));
+    }
+    // Installments do not lower the price: interest-free ones (the only ones
+    // left in the slots) cost the selling price.
+    if (onlyInstallments(promo)) {
+      return installmentsInterestFree(promo.description, regularPrice) && regularPrice > 0
+        ? round2(regularPrice)
+        : null;
     }
     return null;
   };

@@ -542,6 +542,8 @@ export const mamiAdapter: SupermarketAdapter = {
   id: 'mami',
   name: 'Super Mami',
   marksUnreadPriceBlock: true,
+  // The production deploy of 19a58ad finished at 01:44:56 UTC (22:44 on 16/12 in Argentina).
+  marksUnreadPriceBlockSince: '2026-12-17T01:45:00Z',
 
   canonicalizeUrl,
 

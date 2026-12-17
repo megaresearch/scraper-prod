@@ -21,9 +21,14 @@ export const revistaConfig = {
   /** Max time for ONE site's discovery probe before we give up (prevents a hung
    *  Playwright/network call from blocking the rest of the daily check). */
   discoverTimeoutMs: 90_000,
-  /** Hard ceiling for the whole daily magazine check (all sites) — belt-and-
-   *  suspenders so a wedge can never stall the orchestrator indefinitely. */
-  checkTimeoutMs: 20 * 60_000,
+  /** Hard ceiling for the whole daily magazine check (all sites, one after the
+   *  other) — belt-and-suspenders so a wedge can never stall the orchestrator
+   *  indefinitely. The timeout does not cancel the work: it keeps running while
+   *  the next REVISTA_CHECK_CRON tick may start another check, so the ceiling
+   *  must cover a heavy day. With gpt-6.2-sol a 168-page Rosental issue alone
+   *  took 16 min (December 2026; gpt-4o took 11.5), and Vital and Makro can
+   *  publish the same day. */
+  checkTimeoutMs: 40 * 60_000,
 } as const;
 
 /** Throw a clear error if the OpenAI key is missing right before we need it. */

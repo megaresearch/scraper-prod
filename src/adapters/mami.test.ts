@@ -12,7 +12,7 @@ import {
   readMamiPriceBlock,
 } from './mami.js';
 import type { Logger } from '../shared/logger.js';
-import { marksUnreadPriceBlock } from './registry.js';
+import { marksUnreadPriceBlock, unreadPriceBlockMarkedSince } from './registry.js';
 import type { ScrapeContext, ScrapeResult } from './types.js';
 
 vi.mock('undici', () => ({
@@ -135,6 +135,8 @@ describe('applyMamiPriceBlock', () => {
     expect(marksUnreadPriceBlock('mami')).toBe(true);
     expect(marksUnreadPriceBlock('carrefour')).toBe(false);
     expect(marksUnreadPriceBlock('rosental')).toBe(false);
+    expect(unreadPriceBlockMarkedSince('mami')).toBe('2026-12-17T01:45:00Z');
+    expect(unreadPriceBlockMarkedSince('carrefour')).toBeNull();
   });
 });
 

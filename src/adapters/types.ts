@@ -159,6 +159,13 @@ export interface SupermarketAdapter {
    */
   marksUnreadPriceBlock?: boolean;
   /**
+   * When the adapter's rows in production started carrying that mark (ISO
+   * instant: the deploy that shipped it). From then on a row without the mark
+   * had its page read, so the scripts infer the mark only on earlier rows
+   * (`scripts/lib/unreadInference.ts`). Without it they infer on every row.
+   */
+  marksUnreadPriceBlockSince?: string;
+  /**
    * Convert any URL into the canonical, user-facing URL (no scraping params).
    * Used when ingesting URLs into the DB so we always store the clean form.
    */

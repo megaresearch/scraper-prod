@@ -179,6 +179,9 @@ This prints `Found on site: N` and the list of matching EANs. Nothing is saved.
   to load, set `raw_data.price_block = 'unread'` on those pages and declare
   `marksUnreadPriceBlock: true` on the adapter, as Super Mami does: the history
   scripts read that flag to treat the rows from before the mark the same way.
+  Once it is deployed, add `marksUnreadPriceBlockSince` with the instant the
+  deploy finished: from then on a row without the mark had its page read, and
+  the scripts leave it as it is.
   Details in `docs/CADENAS.md`, "El regular cuando la web muestra solo
   la oferta".
 

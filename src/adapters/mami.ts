@@ -541,6 +541,7 @@ async function searchByEan(
 export const mamiAdapter: SupermarketAdapter = {
   id: 'mami',
   name: 'Super Mami',
+  marksUnreadPriceBlock: true,
 
   canonicalizeUrl,
 

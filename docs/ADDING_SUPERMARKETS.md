@@ -176,8 +176,10 @@ This prints `Found on site: N` and the list of matching EANs. Nothing is saved.
   to: put the badge in `promotions[]` as a product promotion with no price,
   percentage or quantity, and the regular rule takes it in any chain
   (`isOfferBadge`, `src/shared/regularPolicy.ts`). If the struck price can fail
-  to load, set `raw_data.price_block = 'unread'` on those pages (as Super Mami
-  does). Details in `docs/CADENAS.md`, "El regular cuando la web muestra solo
+  to load, set `raw_data.price_block = 'unread'` on those pages and declare
+  `marksUnreadPriceBlock: true` on the adapter, as Super Mami does: the history
+  scripts read that flag to treat the rows from before the mark the same way.
+  Details in `docs/CADENAS.md`, "El regular cuando la web muestra solo
   la oferta".
 
 ---

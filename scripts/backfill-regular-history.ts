@@ -9,9 +9,9 @@
  *     product promotion that gives no price ("En oferta", "Folleto Maxi",
  *     "Promoción");
  *   - web rows whose page with the struck price was not read, more than 3 %
- *     below the last regular. Rows of a chain that marks unread pages
- *     (raw_data.price_block, today Super Mami) written before the adapter
- *     marked them count as unread when they carry, without a struck price,
+ *     below the last regular. Rows of a chain whose adapter marks unread
+ *     pages (`marksUnreadPriceBlock`, today Super Mami) written before the
+ *     adapter marked them count as unread when they carry, without a struck price,
  *     the same price that was the offer on the previous row, at most 3 days
  *     before.
  *
@@ -67,6 +67,7 @@ import {
   type RegularCandidate,
   type RegularDecision,
 } from '../src/shared/regularPolicy.js';
+import { marksUnreadPriceBlock } from '../src/adapters/registry.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -380,7 +381,9 @@ async function main(): Promise<void> {
 
   for (const chain of chains) {
     const { rows, mappingBySp } = await loadChain(chain);
-    const marksUnread = rows.some((r) => r.pb === 'unread');
+    // From the adapter, not from the rows: before the adapter that marks them
+    // is deployed, the chain has no marked row at all.
+    const marksUnread = marksUnreadPriceBlock(chain) || rows.some((r) => r.pb === 'unread');
     const byProduct = new Map<string, Row[]>();
     for (const row of rows) {
       const m = mappingBySp.get(row.supermarket_product_id);

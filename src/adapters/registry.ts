@@ -81,6 +81,11 @@ export function listAdapters(): SupermarketAdapter[] {
   return Array.from(adapters.values());
 }
 
+/** Whether the chain's adapter marks the pages whose struck price was not read. */
+export function marksUnreadPriceBlock(supermarketId: string): boolean {
+  return adapters.get(supermarketId)?.marksUnreadPriceBlock === true;
+}
+
 export interface AdapterCapabilities {
   hasAdapter: boolean;
   hasSearch: boolean;

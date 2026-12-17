@@ -12,6 +12,7 @@ import {
   readMamiPriceBlock,
 } from './mami.js';
 import type { Logger } from '../shared/logger.js';
+import { marksUnreadPriceBlock } from './registry.js';
 import type { ScrapeContext, ScrapeResult } from './types.js';
 
 vi.mock('undici', () => ({
@@ -127,6 +128,13 @@ describe('applyMamiPriceBlock', () => {
       price_block: 'unread',
       price_block_error: 'price block not found',
     });
+  });
+
+  it('the adapter declares that it marks unread pages, for the history scripts', () => {
+    expect(mamiAdapter.marksUnreadPriceBlock).toBe(true);
+    expect(marksUnreadPriceBlock('mami')).toBe(true);
+    expect(marksUnreadPriceBlock('carrefour')).toBe(false);
+    expect(marksUnreadPriceBlock('rosental')).toBe(false);
   });
 });
 

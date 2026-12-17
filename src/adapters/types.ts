@@ -151,6 +151,14 @@ export interface SupermarketAdapter {
    */
   searchProvider?: string;
   /**
+   * The adapter sets `raw_data.price_block = 'unread'` when the page with the
+   * struck price could not be read, so the worker applies decision 3 (see
+   * `src/shared/regularPolicy.ts`). The scripts that correct the history use
+   * it to treat that chain's earlier rows, written before the adapter marked
+   * them, the same way.
+   */
+  marksUnreadPriceBlock?: boolean;
+  /**
    * Convert any URL into the canonical, user-facing URL (no scraping params).
    * Used when ingesting URLs into the DB so we always store the clean form.
    */

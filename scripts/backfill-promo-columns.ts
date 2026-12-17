@@ -5,8 +5,11 @@
  *   - slots (src/adapters/promoOrder.ts): product deals ("primary") first; a
  *     card, payment-method or loyalty deal ("secondary", e.g. "Mi Crf") only
  *     in Promoción_2, and only when there is no second product deal. With
- *     only secondaries, Promoción_1 stays empty. A secondary never becomes an
- *     offer price or a unit discount;
+ *     only secondaries, Promoción_1 stays empty;
+ *   - each slot priced from its own promotion, whatever its kind: a card or
+ *     loyalty percentage off the selling price, interest-free installments at
+ *     the selling price, installments with interest in no slot. A secondary
+ *     never drives the unit discount;
  *   - a multi-unit deal ("2do al 70%", "3x2") priced per unit, and with a
  *     struck price the lower of the two (decision 1);
  *   - with a struck price, a computed percentage never below the selling

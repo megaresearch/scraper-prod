@@ -212,17 +212,24 @@ describe('Tarjeta o fidelidad en Promoción_1', () => {
 });
 
 describe('Promoción sin precio', () => {
-  it('marks a product deal with a percentage and no Precio_c/Oferta 1', () => {
+  it('marks a promotion in either slot without its Precio_c/Oferta', () => {
     const data = input({
       rows: [
         row({ supermarketId: 'carrefour', ean: EAN_POETT, promo1: '2do al 70% Max 8 unidades' }),
         row({ supermarketId: 'coto', ean: EAN_POETT, promo1: '2do al 70%', offer1: 650 }),
-        row({ supermarketId: 'coto', ean: EAN_AYUDIN, promo1: 'Tarjeta Coto 20%' }),
-        row({ supermarketId: 'maxiconsumo', ean: EAN_AYUDIN, promo1: 'Precio mayorista desde 3 u.' }),
+        row({ supermarketId: 'coto', ean: EAN_AYUDIN, promo2: 'Tarjeta Coto 20%' }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_AYUDIN, promo1: 'Precio mayorista desde 3 u.', offer1: 900 }),
+        row({ supermarketId: 'carrefour', ean: EAN_AYUDIN, promo2: 'Tarjeta Carrefour 15%', offer2: 850 }),
+        // Without stock there is no price to give.
+        row({ supermarketId: 'carrefour', ean: EAN_MORTIMER, status: 'out_of_stock', promo1: 'Promoción' }),
       ],
     });
     const { findings } = run('promo_without_price', data);
-    expect(findings.map((f) => `${f.supermarketId}|${f.ean}`)).toEqual([`carrefour|${EAN_POETT}`]);
+    expect(findings.map((f) => `${f.supermarketId}|${f.ean}`).sort()).toEqual(
+      [`carrefour|${EAN_POETT}`, `coto|${EAN_AYUDIN}`].sort(),
+    );
+    const coto = findings.find((f) => f.supermarketId === 'coto')!;
+    expect(coto.values).toMatchObject({ slots: [2], promotion_2: 'Tarjeta Coto 20%' });
   });
 });
 

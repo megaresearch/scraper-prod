@@ -249,12 +249,12 @@ La respuesta es un objeto con la siguiente estructura:
 | `Estado` | Sí | Estado del relevamiento del registro. `Disponible` indica un precio real; cualquier otro valor indica que ese día no hubo precio y explica el motivo (ver [Estados](#51-estados-del-registro-estado)). | `"Disponible"` |
 | `Precio_Regular` | Sí | Precio regular, el habitual de la cadena. **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`, y también en un producto disponible cuando la fuente mostró solo el precio de oferta y no hay un regular conocido de esa cadena en los últimos 30 días (ver 5.2). | `"3648"` |
 | `Precio_c_Oferta_1` | Sí | Precio con la promoción de `Promocion_1`. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción. Si la cadena muestra un precio tachado, lleva el precio de venta (o el de la promoción, si es más bajo), aunque `Promocion_1` venga vacío. **Vacío (`""`)** si no hay precio tachado ni promoción del producto (ver 5.3). | `"2999"` |
-| `Precio_c_Oferta_2` | Sí | Precio con la promoción de `Promocion_2` cuando es una segunda promoción del producto, calculado igual que `Precio_c_Oferta_1`. **Vacío (`""`)** si `Promocion_2` es de tarjeta, de medio de pago o de un programa de clientes, o si no hay segunda promoción (ver 5.3). | `""` |
+| `Precio_c_Oferta_2` | Sí | Precio con la promoción de `Promocion_2`, calculado igual que `Precio_c_Oferta_1`, sea del producto, de tarjeta, de medio de pago o de un programa de clientes (ver 5.3). **Vacío (`""`)** si `Promocion_2` viene vacío. | `""` |
 | `Promocion_1` | Sí | Descripción de la promoción del producto. **Vacío (`""`)** si el producto no tiene una promoción propia, aunque tenga una de tarjeta o de un programa de clientes (ver 5.3). | `"2da unidad al 70%"` |
 | `Promocion_2` | Sí | Una segunda promoción del producto o, si no la hay, la promoción de tarjeta, de medio de pago o de un programa de clientes (ver 5.3). **Vacío (`""`)** si no hay ninguna. | `""` |
 | `Descuento_Unitario` | Sí | Descuento unitario efectivo (0 a 1) derivado de precio de lista vs. precio con oferta. **Vacío (`""`)** si no hay descuento. | `"0.1779"` |
 | `URL` | Sí | URL de la página del producto relevada. | `"https://..."` |
-| `Precio_Mas_Bajo` | Sí | Precio más bajo detectado (considerando ofertas vigentes). **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`. | `"2999"` |
+| `Precio_Mas_Bajo` | Sí | El más bajo entre el precio de venta, `Precio_c_Oferta_1` y `Precio_c_Oferta_2`, incluido el precio con tarjeta o de clientes. **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`. | `"2999"` |
 | `PRECIO_TGT_SPM` | Sí | Precio target de supermercado (de la Lista de Precios, canal `SPM`). Se completa **solo en registros de canal supermercado** (`Canal` = `SPM ...`); vacío en mayoristas. También vacío si el EAN no está en la lista. | `"8145"` |
 | `PRECIO_TGT_WHS` | Sí | Precio target mayorista **nacional** (de la Lista de Precios, canal `MAY`). *Antes se llamaba `PRECIO_TGT_MAY`.* Se completa **solo en registros de mayoristas nacionales** (`Canal` = `MAY NACIONAL`); vacío en supermercados y en **mayoristas regionales** (esos usan `PRECIO_TGT_WHS_REG`). También vacío si el EAN no está en la lista. | `"7537"` |
 | `PRECIO_TGT_WHS_REG` | Sí | Precio target mayorista **regional** (de la Lista de Precios, canal `MAY REG`). Se completa **solo en registros de mayoristas regionales** (`Canal` = `MAY REGIONAL`); vacío en el resto. También vacío si el EAN no está en la lista. | `"6980"` |
@@ -344,21 +344,33 @@ Cómo se completan las columnas:
   `Promocion_2`.
 - **Sin promociones:** las dos columnas van vacías.
 
-Las promociones de tarjeta o de clientes no tienen precio: `Precio_c_Oferta_2` va vacío, porque no
-todos los compradores acceden a ellas. Si hay más de una, va la primera que muestra la cadena.
+Cada precio sale de la promoción de su columna, del tipo que sea: si `Promocion_1` o `Promocion_2`
+traen texto, su `Precio_c_Oferta` trae precio. Cada uno se calcula solo con su promoción:
+`Precio_c_Oferta_2` no suma la promoción de `Promocion_1`. Para las de tarjeta o de clientes:
+
+- **Un descuento de tarjeta, de cuenta o de clientes** (`"Tarjeta 15%"`): el porcentaje sobre el
+  precio de venta, también con precio tachado, porque se descuenta de lo que se paga.
+- **Una promoción por cantidad de clientes** (`"2do al 50% Mi Crf"`): el precio por unidad, igual
+  que una del producto.
+- **Cuotas sin interés:** el precio de venta, porque no lo bajan. Las cuotas con interés no se
+  informan.
+
+Si hay más de una de tarjeta o de clientes, va la primera que muestra la cadena.
 
 Ejemplos, para un producto con precio regular de $1.000:
 
 | Lo que muestra la cadena | `Promocion_1` | `Precio_c_Oferta_1` | `Promocion_2` | `Precio_c_Oferta_2` |
 |--------------------------|---------------|---------------------|---------------|---------------------|
-| "2do al 70%" y "Tarjeta 15%" | `"2do al 70%"` | `"650"` | `"Tarjeta 15%"` | `""` |
+| "2do al 70%" y "Tarjeta 15%" | `"2do al 70%"` | `"650"` | `"Tarjeta 15%"` | `"850"` |
 | "25%", "2do al 70%" y "Tarjeta 15%" | `"25%"` | `"750"` | `"2do al 70%"` | `"650"` |
-| Solo "Tarjeta 15%" | `""` | `""` | `"Tarjeta 15%"` | `""` |
-| Solo "2do al 50% Mi Crf" (exclusiva de Mi Carrefour) | `""` | `""` | `"2do al 50% Mi Crf"` | `""` |
-| Precio tachado de $1.000, venta a $900, y "Tarjeta 15%" | `""` | `"900"` | `"Tarjeta 15%"` | `""` |
+| Solo "Tarjeta 15%" | `""` | `""` | `"Tarjeta 15%"` | `"850"` |
+| Solo "2do al 50% Mi Crf" (exclusiva de Mi Carrefour) | `""` | `""` | `"2do al 50% Mi Crf"` | `"750"` |
+| Solo "3 cuotas de $333.33" (sin interés) | `""` | `""` | `"3 cuotas de $333.33"` | `"1000"` |
+| Precio tachado de $1.000, venta a $900, y "Tarjeta 15%" | `""` | `"900"` | `"Tarjeta 15%"` | `"765"` |
 
 En el último caso `Precio_Regular` es `"1000"`: el precio tachado es una rebaja de góndola, para
-todos los compradores, y por eso va en `Precio_c_Oferta_1` aunque no haya texto de promoción.
+todos los compradores, y por eso va en `Precio_c_Oferta_1` aunque no haya texto de promoción. La
+tarjeta se descuenta del precio de venta: $900 menos 15 %, $765.
 
 ---
 

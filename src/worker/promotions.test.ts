@@ -13,6 +13,8 @@ import {
   bundleUnitFactor,
   flattenPromotions,
   discountPctToFraction,
+  installmentsInterestFree,
+  textDiscountPct,
 } from './promotions.js';
 import type { Promotion } from '../adapters/types.js';
 import { pricePointFromSnapshot } from '../shared/priceRules.js';
@@ -55,7 +57,7 @@ describe('flattenPromotions', () => {
     expect(Math.abs(flat.unit_discount as number)).toBeLessThan(10);
   });
 
-  it('keeps a card deal out of the offer price and behind the product promo', () => {
+  it('puts a card deal behind the product promo, each with its own price', () => {
     const flat = flattenPromotions(
       [
         promo({
@@ -76,7 +78,9 @@ describe('flattenPromotions', () => {
     expect(flat.promotion_2).toBe('Tarjeta Carrefour 15%');
     // Poett Brisa Polar, Carrefour: two for 3239 + 971.70, so 65% each.
     expect(flat.offer_price_1).toBe(2105.35);
-    expect(flat.offer_price_2).toBeNull();
+    // The card on its own: 15% off the selling price, not on top of slot 1.
+    expect(flat.offer_price_2).toBe(2753.15);
+    // The card never drives the unit discount.
     expect(flat.unit_discount).toBe(0.35);
   });
 
@@ -194,7 +198,7 @@ describe('flattenPromotions with a struck price', () => {
 });
 
 describe('Coto offers keep their published price', () => {
-  it('uses precioDescuento and leaves a card comment out of slot 1', () => {
+  it('uses precioDescuento and prices the card deal in slot 2', () => {
     const flat = flattenPromotions(
       [
         promo({ description: '20%Dto', discountPct: 20, offerPrice: 1520 }),
@@ -205,7 +209,7 @@ describe('Coto offers keep their published price', () => {
     expect(flat.promotion_1).toBe('20%Dto');
     expect(flat.offer_price_1).toBe(1520);
     expect(flat.promotion_2).toBe('Tarjeta Comunidad Coto 10%');
-    expect(flat.offer_price_2).toBeNull();
+    expect(flat.offer_price_2).toBe(1710);
   });
 });
 
@@ -216,13 +220,13 @@ describe('client slots: primary promotions first, card and loyalty in Promoción
     description: 'PROMO-2do al 50% Mi Crf Max 8 unidades Combinable CIF-Reg-2-50-Gigante10 al 17.12',
   });
 
-  it('one primary and a card: the primary priced in slot 1, the card unpriced in slot 2', () => {
+  it('one primary and a card: each priced in its slot', () => {
     const flat = flattenPromotions([promo({ type: 'bundle', description: '2do al 70%' }), card], 1000);
     expect(flat).toEqual({
       promotion_1: '2do al 70%',
       promotion_2: 'Tarjeta Carrefour 15%',
       offer_price_1: 650,
-      offer_price_2: null,
+      offer_price_2: 850,
       unit_discount: 0.35,
     });
   });
@@ -253,12 +257,12 @@ describe('client slots: primary promotions first, card and loyalty in Promoción
     expect(flat.offer_price_2).toBe(650);
   });
 
-  it('only a card: Promoción_1 empty, the card in Promoción_2, no prices', () => {
+  it('only a card: Promoción_1 empty, the card in Promoción_2 with its price', () => {
     expect(flattenPromotions([card], 1000)).toEqual({
       promotion_1: null,
       promotion_2: 'Tarjeta Carrefour 15%',
       offer_price_1: null,
-      offer_price_2: null,
+      offer_price_2: 850,
       unit_discount: null,
     });
   });
@@ -270,13 +274,13 @@ describe('client slots: primary promotions first, card and loyalty in Promoción
     expect(flat.offer_price_2).toBeNull();
   });
 
-  it('a Mi Crf deal is loyalty: Promoción_2, without a price or a unit discount', () => {
+  it('a Mi Crf deal is loyalty: Promoción_2 with its unit price, no unit discount', () => {
     // Stored as a bundle before the loyalty matcher existed: the text decides.
     expect(flattenPromotions([miCrf], 3239)).toEqual({
       promotion_1: null,
       promotion_2: miCrf.description,
       offer_price_1: null,
-      offer_price_2: null,
+      offer_price_2: 2429.25,
       unit_discount: null,
     });
     const withDeal = flattenPromotions([miCrf, promo({ type: 'bundle', description: '2do al 70%' })], 1000);
@@ -284,7 +288,7 @@ describe('client slots: primary promotions first, card and loyalty in Promoción
       promotion_1: '2do al 70%',
       promotion_2: miCrf.description,
       offer_price_1: 650,
-      offer_price_2: null,
+      offer_price_2: 750,
       unit_discount: 0.35,
     });
   });
@@ -294,16 +298,18 @@ describe('client slots: primary promotions first, card and loyalty in Promoción
     const flat = flattenPromotions([prime], 5700);
     expect(flat.promotion_1).toBeNull();
     expect(flat.promotion_2).toBe('2do al 80% — vigente 18/11 al 24/11');
-    expect(flat.offer_price_2).toBeNull();
+    expect(flat.offer_price_2).toBe(3420);
     expect(flat.unit_discount).toBeNull();
   });
 
-  it('a card with a struck price: Promoción_1 empty, and the client view still shows the shelf offer', () => {
+  it('a card with a struck price: off the selling price, and the client view still shows the shelf offer', () => {
     // Regular 1000 struck, selling 900, plus a card deal.
     const flat = flattenPromotions([card], 900, 1000);
     expect(flat.promotion_1).toBeNull();
     expect(flat.promotion_2).toBe('Tarjeta Carrefour 15%');
     expect(flat.offer_price_1).toBeNull();
+    // The card discount comes off what the shopper pays (Carrefour's cart).
+    expect(flat.offer_price_2).toBe(765);
     // The client view (migration 040) puts the selling price in
     // Precio_c_Oferta_1 under a struck price, whatever Promoción_1 says.
     const point = pricePointFromSnapshot({
@@ -319,6 +325,115 @@ describe('client slots: primary promotions first, card and loyalty in Promoción
     });
     expect(point.regular).toBe(1000);
     expect(point.offer).toBe(900);
-    expect(point.lowest).toBe(900);
+    // Precio_MasBajo counts the card price.
+    expect(point.lowest).toBe(765);
   });
+
+  it('a card that states its percentage only in the text', () => {
+    // Carrefour's teasers carry no number: the text has it.
+    const martes = promo({ type: 'payment_method', description: 'Tarjeta Carrefour 20% Off Martes' });
+    expect(flattenPromotions([martes], 1200).offer_price_2).toBe(960);
+    const cyber = promo({
+      type: 'payment_method',
+      description: '35% Off Tarjeta Carrefour o Cuenta digital Max 8  10 al 17.12 ',
+    });
+    expect(flattenPromotions([cyber], 1000).offer_price_2).toBe(650);
+    // Limpiador Carrefour Essential marina: struck 1490, selling 1341.
+    const plain = promo({ type: 'payment_method', description: 'Tarjeta Carrefour 15%' });
+    expect(flattenPromotions([plain], 1341, 1490).offer_price_2).toBe(1139.85);
+  });
+
+  it('a loyalty multi-unit deal under a struck price is priced like a product one (decision 1)', () => {
+    // Carrefour's cart, 17/12/2026: two units of a 2050 product struck to 1886
+    // with "2do al 50%" cost 1537.50 each, on the regular.
+    const flat = flattenPromotions([miCrf], 1886, 2050);
+    expect(flat.offer_price_2).toBe(1537.5);
+  });
+
+  it('a product text with a percentage but no number stays without a price', () => {
+    // "25% más gratis" is more product, not a lower price: only card and
+    // loyalty texts are read for a percentage.
+    const flat = flattenPromotions([promo({ description: '25% más gratis' })], 1000);
+    expect(flat.promotion_1).toBe('25% más gratis');
+    expect(flat.offer_price_1).toBeNull();
+  });
+});
+
+describe('installments', () => {
+  const cuotas = (description: string) => promo({ type: 'payment_method', description });
+
+  it('interest-free installments go in Promoción_2 at the selling price', () => {
+    // Coto: 3 x 1476.33 = 4428.99, the price.
+    expect(flattenPromotions([cuotas('3 cuotas de $1476.33')], 4429)).toEqual({
+      promotion_1: null,
+      promotion_2: '3 cuotas de $1476.33',
+      offer_price_1: null,
+      offer_price_2: 4429,
+      unit_discount: null,
+    });
+    // Coto prices them on its own discounted price: a total below the price.
+    const flat = flattenPromotions(
+      [promo({ description: '20%Dto — No acumulable con otras promos', discountPct: 20, offerPrice: 3543.2 }), cuotas('6 cuotas de $590.53')],
+      4429,
+    );
+    expect(flat.offer_price_1).toBe(3543.2);
+    expect(flat.promotion_2).toBe('6 cuotas de $590.53');
+    expect(flat.offer_price_2).toBe(4429);
+    expect(flattenPromotions([cuotas('6 cuotas sin interés')], 1000).offer_price_2).toBe(1000);
+  });
+
+  it('installments with interest go in no slot', () => {
+    const flat = flattenPromotions([cuotas('3 cuotas de $1600')], 4429);
+    expect(flat.promotion_2).toBeNull();
+    expect(flat.offer_price_2).toBeNull();
+    // A card deal behind them takes the slot.
+    const withCard = flattenPromotions([cuotas('3 cuotas de $1600'), cuotas('Tarjeta Coto 10%')], 4429);
+    expect(withCard.promotion_2).toBe('Tarjeta Coto 10%');
+    expect(withCard.offer_price_2).toBe(3986.1);
+  });
+
+  it('a card discount that also offers installments is priced by its discount', () => {
+    const flat = flattenPromotions([cuotas('Tarjeta Coto 20% y 6 cuotas sin interés')], 1000);
+    expect(flat.offer_price_2).toBe(800);
+    // Its installments never take it out of the slots.
+    expect(flattenPromotions([cuotas('Tarjeta Coto 20% en 3 cuotas de $900')], 1000).offer_price_2).toBe(800);
+  });
+
+  it('installments that do not say their amount stay without a price (the monitor marks them)', () => {
+    const flat = flattenPromotions([cuotas('3 cuotas')], 4429);
+    expect(flat.promotion_2).toBe('3 cuotas');
+    expect(flat.offer_price_2).toBeNull();
+  });
+
+  it.each([
+    ['3 cuotas de $1476.33', 4429, true],
+    ['3 cuotas de $1.476,33', 4429, true],
+    ['3 cuotas fijas de $ 1476,33', 4429, true],
+    ['12 cuotas de $1.000', 12000, true],
+    ['3 cuotas de $1600', 4429, false],
+    ['6 cuotas sin interés', 1000, true],
+    ['3 cuotas', 4429, null],
+    ['Descuento con medio de pago', 4429, null],
+  ] as const)('%s at %d: interest-free %s', (text, price, expected) => {
+    expect(installmentsInterestFree(text, price)).toBe(expected);
+  });
+});
+
+describe('textDiscountPct', () => {
+  it.each([
+    ['Tarjeta Carrefour 15%', 15],
+    ['Tarjeta Carrefour 20% Off Martes', 20],
+    ['Cuenta Digital Carrefour 15% Off Viernes', 15],
+    ['35% Off Tarjeta Carrefour o Cuenta digital Max 8  10 al 17.12 ', 35],
+    ['Más Club 12,5% de descuento', 12.5],
+  ] as const)('%s is %d%%', (text, pct) => {
+    expect(textDiscountPct(text)).toBe(pct);
+  });
+
+  it.each([['Hasta 40% con Tarjeta Carrefour'], ['Tarjeta Carrefour'], ['3 cuotas de $1476.33'], ['100% Tarjeta'], ['']])(
+    'leaves %s alone',
+    (text) => {
+      expect(textDiscountPct(text)).toBeNull();
+    },
+  );
 });

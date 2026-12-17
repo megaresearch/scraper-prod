@@ -50,8 +50,26 @@ describe('classifyPromoChange', () => {
   it('a Mi Crf deal out of the slots no longer drives the unit discount', () => {
     // Same slots. The Mi Crf 25 % was the largest discount; "2do al 20%" gives 10 %.
     const weak: Promotion = { type: 'bundle', description: '2do al 20%' };
-    const before = cols({ promotion_1: weak.description, promotion_2: card.description, offer_price_1: 900, unit_discount: 0.25 });
+    const before = cols({
+      promotion_1: weak.description,
+      promotion_2: card.description,
+      offer_price_1: 900,
+      offer_price_2: 850,
+      unit_discount: 0.25,
+    });
     expect(kind(before, [card, weak, miCrf])).toBe('loyalty_unpriced');
+  });
+
+  it('a card, loyalty or installments deal in Promoción_2 gets its price', () => {
+    expect(kind(cols({ promotion_2: card.description }), [card])).toBe('secondary_priced');
+    expect(kind(cols({ promotion_2: miCrf.description }), [miCrf])).toBe('secondary_priced');
+    const cuotas: Promotion = { type: 'payment_method', description: '3 cuotas de $1476.33' };
+    expect(kind(cols({ promotion_2: cuotas.description }), [cuotas], 4429)).toBe('secondary_priced');
+  });
+
+  it('installments with interest leave Promoción_2', () => {
+    const cuotas: Promotion = { type: 'payment_method', description: '3 cuotas de $1600' };
+    expect(kind(cols({ promotion_2: cuotas.description }), [cuotas], 4429)).toBe('installments_dropped');
   });
 
   it('two product deals push the card out of Promoción_2', () => {

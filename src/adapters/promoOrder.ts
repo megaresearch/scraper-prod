@@ -12,7 +12,8 @@
  *
  * Slot rule (see {@link clientPromoSlots}): primaries first, a secondary only
  * in Promoción_2 and only when there is room. A secondary never goes in
- * Promoción_1 and never gets an offer price.
+ * Promoción_1. Each slot gets the price of its own promotion, whatever its
+ * kind (src/worker/promotions.ts).
  */
 import type { Promotion } from './types.js';
 
@@ -47,6 +48,14 @@ export const LOYALTY_PROMO_RE = new RegExp(
   ].join('|'),
   'i',
 );
+
+/** Installments ("3 cuotas de $1476.33"): a way to pay, not a lower price. */
+export const INSTALLMENTS_RE = /\bcuotas?\b/i;
+
+/** True for an installments deal, read from its text. */
+export function isInstallmentsPromo(promo: Pick<Promotion, 'description'>): boolean {
+  return INSTALLMENTS_RE.test(promo.description);
+}
 
 /** True for a card, account or payment-method deal. Also matches the name when the type was stored as a generic discount. */
 export function isPaymentPromo(promo: Pick<Promotion, 'type' | 'description'>): boolean {

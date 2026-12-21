@@ -381,6 +381,10 @@ Set a product's lifecycle independent of any run.
   `GET /v1/runs/:id/failures` — now also return `review_status`.
 - `POST /v1/runs/:id/retry-failed` — re-run gaps.
 - `POST /v1/snapshots/manual` — operator-entered prices (`tier_used: "manual"`).
+  With `scrape_run_id`, the row lands on the run's day (like an operator
+  flag), so a gap typed days later still resolves its day. With
+  `offer_only: true`, `price` is the offer and the regular is the last known
+  one in 30 days (decision 3); the answer's `manual_regular` says which.
 - `GET /v1/data/coverage` — EAN coverage per chain.
 
 ### 5.2a Operator preview download — `GET /v1/data/export?preview=true`

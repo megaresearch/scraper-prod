@@ -12,7 +12,9 @@
  * - a web page shows an offer badge without the struck price (see
  *   {@link isOfferBadge}), in any chain;
  * - the adapter could not read the page with the struck price and the price
- *   came below the last regular (see {@link pageUnread}).
+ *   came below the last regular (see {@link pageUnread});
+ * - an operator typed only the offer price by hand (see
+ *   {@link decideManualRegular}).
  *
  * A web price that drops with none of these signals is left as it is: it can
  * be an offer or a new regular, and only someone looking can tell. The
@@ -101,9 +103,10 @@ export interface RegularFromHistoryMark {
    * struck price could not be read (Super Mami), and the price that came
    * without it was below the last regular. `drop_without_struck`: a drop with
    * no signal on the page that someone reviewed and called an offer (only the
-   * backfill writes it, from its drops file).
+   * backfill writes it, from its drops file). `manual_offer`: an operator
+   * typed only the offer price, because the page showed no regular.
    */
-  reason: 'flyer_single_price' | 'offer_badge' | 'drop_without_struck' | 'page_unread';
+  reason: 'flyer_single_price' | 'offer_badge' | 'drop_without_struck' | 'page_unread' | 'manual_offer';
 }
 
 export interface RegularCandidate {
@@ -297,4 +300,19 @@ export function decideFlyerRegular(args: {
   if (history === null) return { kind: 'missing' };
   if (history.regular <= selling + 0.005) return { kind: 'as_scraped' };
   return fromHistory(history, 'flyer_single_price');
+}
+
+/**
+ * Decide the regular of an offer an operator typed by hand without the
+ * regular (POST /v1/snapshots/manual with `offer_only`), like a flyer's
+ * single price: the last known regular when it is higher, empty when there is
+ * none in the window, and `as_scraped` when the last one is not higher. Then
+ * the typed price is no offer: it is stored as the regular, without the
+ * discount (a client row never shows an offer above its regular).
+ */
+export function decideManualRegular(args: { offer: number; history: KnownRegular | null }): RegularDecision {
+  const { offer, history } = args;
+  if (history === null) return { kind: 'missing' };
+  if (history.regular <= offer + 0.005) return { kind: 'as_scraped' };
+  return fromHistory(history, 'manual_offer');
 }

@@ -1068,6 +1068,7 @@ const REGULAR_REASON_TEXT: Record<string, string> = {
   offer_badge: 'la web muestra un cartel de oferta sin precio ni tachado',
   drop_without_struck: 'el precio bajó sin tachado ni promoción, y se revisó como oferta',
   page_unread: 'no se pudo leer la página con el precio tachado y el precio bajó',
+  manual_offer: 'se cargó a mano solo el precio con oferta',
 };
 
 const regularFromHistory: MonitorRule = {

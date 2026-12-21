@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Promotion } from '../adapters/types.js';
 import {
   decideFlyerRegular,
+  decideManualRegular,
   decideWebRegular,
   isOfferBadge,
   isWebSource,
@@ -319,5 +320,27 @@ describe('decideFlyerRegular', () => {
 
   it('a known regular not above the flyer price leaves the flyer price as the regular', () => {
     expect(decideFlyerRegular({ selling: 2000, listPrice: null, history: vital })).toEqual({ kind: 'as_scraped' });
+  });
+});
+
+describe('decideManualRegular', () => {
+  // A Mercado Libre page with $3.418 struck on 19/12.
+  const meli = { regular: 3418, snapshotId: 11, scrapedAt: '2026-12-19T09:31:00Z' };
+
+  it('an offer typed alone takes the last regular when it is higher', () => {
+    expect(decideManualRegular({ offer: 2900, history: meli })).toEqual({
+      kind: 'from_history',
+      listPrice: 3418,
+      mark: { regular: 3418, snapshot_id: 11, scraped_at: '2026-12-19T09:31:00Z', reason: 'manual_offer' },
+    });
+  });
+
+  it('with no regular in 30 days the regular is empty', () => {
+    expect(decideManualRegular({ offer: 2900, history: null })).toEqual({ kind: 'missing' });
+  });
+
+  it('a last regular not above the typed price makes that price the regular', () => {
+    expect(decideManualRegular({ offer: 3418, history: meli })).toEqual({ kind: 'as_scraped' });
+    expect(decideManualRegular({ offer: 3500, history: meli })).toEqual({ kind: 'as_scraped' });
   });
 });

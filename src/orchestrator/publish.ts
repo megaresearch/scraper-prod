@@ -81,17 +81,33 @@ export const RUN_MARKER_SOURCES = ['operator_flag', 'publish_reconcile'] as cons
  *     mapping, else 'not_found';
  *   - a product the chain hides ('region_unavailable', 'price_missing') stays
  *     'scrape_failed' even on an out_of_stock mapping: hiding it is not known
- *     to mean "Sin stock" (isHiddenProductError).
+ *     to mean "Sin stock" (isHiddenProductError);
+ *   - except a product listed without a price at a chain of
+ *     NOT_FOUND_WHEN_PRICE_MISSING, which goes like a 404.
  */
 export function markerStatusForGap(
   lifecycle: string | null | undefined,
   errorType: string | null | undefined,
+  supermarketId?: string | null,
 ): SnapshotStatus {
   if (!isContentError(errorType)) return 'scrape_failed';
   if (lifecycle === 'delisted') return 'delisted';
-  if (errorType === 'product_not_found') return lifecycle === 'out_of_stock' ? 'out_of_stock' : 'not_found';
+  const notFound =
+    errorType === 'product_not_found' ||
+    (errorType === 'price_missing' && supermarketId != null && NOT_FOUND_WHEN_PRICE_MISSING.has(supermarketId));
+  if (notFound) return lifecycle === 'out_of_stock' ? 'out_of_stock' : 'not_found';
   return 'scrape_failed';
 }
+
+/**
+ * Chains where a product listed without a usable price is published as "No
+ * encontrado", not left without a row: the team decided it for La Genovesa
+ * (answer 3.1 to the database review of 18/12, on 21/12/2026). Its pages show
+ * the stock only in the cart, so a page without a price is the closest it
+ * gets to saying the product is not there. The other chains keep the rule of
+ * 16/12 (HIDDEN_PRODUCT_ERROR_TYPES).
+ */
+export const NOT_FOUND_WHEN_PRICE_MISSING: ReadonlySet<string> = new Set(['la-genovesa']);
 
 // =============================================================================
 // Failed attempts and resolved gaps (pure)
@@ -382,7 +398,7 @@ export async function computeRunReview(runId: string): Promise<RunReview> {
       error_message: failure.error_message,
       error_kind: errorKind(failure.error_type),
       lifecycle_status: lifecycle,
-      resolved_status: markerStatusForGap(lifecycle, failure.error_type),
+      resolved_status: markerStatusForGap(lifecycle, failure.error_type, mapping?.supermarket_id),
     };
   });
 

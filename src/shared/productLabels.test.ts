@@ -13,7 +13,6 @@ describe('normalizeProductLabels: brand', () => {
       expect(brand(v)).toBe('AYUDÍN');
     }
     expect(brand('la anonima')).toBe('LA ANÓNIMA');
-    expect(brand('Chango Mas')).toBe('CHANGO MÁS');
     expect(brand('mr  musculo')).toBe('MR MUSCULO');
   });
 

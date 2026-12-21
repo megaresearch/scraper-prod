@@ -1,7 +1,7 @@
 /**
- * Re-point or pause the web mappings listed in a plan file: the repeated EANs
- * at one chain that the team already decided on (item 6 of the December 2026
- * marketing review).
+ * Re-point, give an EAN to, or pause the web mappings listed in a plan file:
+ * the cases the team already decided on (item 6 of the December 2026
+ * marketing review, and the answers to the database review of 18/12).
  *
  *   npx tsx --env-file=.env scripts/fix-mappings.ts --plan <file.json> [--apply]
  *
@@ -9,40 +9,39 @@
  * change log, in CORRECCIONES_DIR). It is a JSON array of:
  *
  *   { "supermarket_id": "<chain id>", "external_id": "<chain product id>",
- *     "ean_actual": "<EAN the mapping carries today>",
- *     "accion": "remap" | "pause",
- *     "ean_nuevo": "<EAN it should carry>",   // remap only
+ *     "ean_actual": "<EAN the mapping carries today>",   // null for asignar
+ *     "accion": "remap" | "asignar" | "pause",
+ *     "ean_nuevo": "<EAN it should carry>",   // remap and asignar
  *     "motivo": "<short reference>" }         // optional, for the report
+ *
+ * (scripts/lib/mappingPlan.ts validates it.)
  *
  * - remap re-points supermarket_products.product_id to the master that carries
  *   ean_nuevo. Snapshots key on the mapping, so its whole history moves with
  *   it. Unlike bindMappingToEan (src/ingest/bindEan.ts) it never stamps an EAN
- *   onto the current master, which still has the right mapping, and never
- *   deletes it: the target master must already exist.
+ *   onto the current master, which still has the right mapping, never rewrites
+ *   the target's labels and never deletes a master: the target must already
+ *   exist.
+ * - asignar is remap for a mapping whose product has no EAN (its prices never
+ *   reached the client): the same re-point, so the client starts seeing its
+ *   history under ean_nuevo. The EAN-less product stays, unused.
  * - pause sets is_active = false: the daily run skips the mapping and the
  *   client view hides its history. Reversible with PATCH
  *   /v1/supermarket-products/:id { is_active: true }.
  *
  * Every entry is checked before anything is written: the mapping exists and is
- * a web mapping, its product carries ean_actual, the target master exists and
- * has no other active web mapping at that chain. With any entry failing,
- * --apply writes nothing. Every change goes to the change log, in a dry run
- * too.
+ * a web mapping, its product carries ean_actual (no EAN, for asignar), the
+ * target EAN is in the listing, its master exists and has no other active web
+ * mapping at that chain. With any entry failing, --apply writes nothing. Every
+ * change goes to the change log, in a dry run too.
  */
 import { readFileSync } from 'node:fs';
 import { db } from '../src/shared/db.js';
 import { isWebMapping } from '../src/discovery/origins.js';
 import { findActiveWebMapping } from '../src/ingest/webMapping.js';
+import { lookupCatalog } from '../src/shared/catalog.js';
 import { openChangeLog } from './lib/changeLog.js';
-
-interface PlanEntry {
-  supermarket_id: string;
-  external_id: string;
-  ean_actual: string;
-  accion: 'remap' | 'pause';
-  ean_nuevo?: string;
-  motivo?: string;
-}
+import { changeReason, describeChange, movesMapping, parsePlan, type PlanEntry } from './lib/mappingPlan.js';
 
 interface Checked {
   entry: PlanEntry;
@@ -68,21 +67,7 @@ if (!args.includes('--plan') || !planPath || planPath.startsWith('--')) {
 }
 
 function readPlan(path: string): PlanEntry[] {
-  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-  if (!Array.isArray(parsed)) throw new Error('the plan must be a JSON array');
-  return parsed.map((raw, i) => {
-    const e = raw as Partial<PlanEntry>;
-    const where = `plan entry ${i + 1}`;
-    if (!e.supermarket_id || !e.external_id || !e.ean_actual) {
-      throw new Error(`${where}: supermarket_id, external_id and ean_actual are required`);
-    }
-    if (e.accion !== 'remap' && e.accion !== 'pause') {
-      throw new Error(`${where}: accion must be "remap" or "pause"`);
-    }
-    if (e.accion === 'remap' && !e.ean_nuevo) throw new Error(`${where}: remap needs ean_nuevo`);
-    if (e.accion === 'pause' && e.ean_nuevo) throw new Error(`${where}: pause takes no ean_nuevo`);
-    return e as PlanEntry;
-  });
+  return parsePlan(JSON.parse(readFileSync(path, 'utf8')));
 }
 
 async function check(entry: PlanEntry): Promise<Checked> {
@@ -112,7 +97,7 @@ async function check(entry: PlanEntry): Promise<Checked> {
   if (product.error) throw product.error;
   const currentEan = (product.data?.ean as string | null | undefined) ?? null;
   if (currentEan !== entry.ean_actual) {
-    out.problem = `its product carries EAN ${currentEan ?? '(none)'}, not ${entry.ean_actual}`;
+    out.problem = `its product carries EAN ${currentEan ?? '(none)'}, not ${entry.ean_actual ?? '(none)'}`;
     return out;
   }
 
@@ -139,6 +124,10 @@ async function check(entry: PlanEntry): Promise<Checked> {
   }
 
   if (!mapping.is_active) out.warnings.push('the mapping is paused; it stays paused');
+  if (!(await lookupCatalog(entry.ean_nuevo!))) {
+    out.problem = `EAN ${entry.ean_nuevo} is not in the listing`;
+    return out;
+  }
   const targets = await db
     .from('products')
     .select('id, name')
@@ -169,7 +158,7 @@ async function check(entry: PlanEntry): Promise<Checked> {
 
 function line(c: Checked): string {
   const e = c.entry;
-  const change = e.accion === 'remap' ? `${e.ean_actual} -> ${e.ean_nuevo}` : `${e.ean_actual} pause`;
+  const change = describeChange(e);
   const state = c.problem ? `PROBLEM: ${c.problem}` : c.noop ? 'no change' : 'ok';
   return [
     e.motivo ?? '-',
@@ -177,7 +166,7 @@ function line(c: Checked): string {
     e.external_id,
     change,
     `"${(c.siteName ?? '').slice(0, 50)}"`,
-    e.accion === 'remap' ? `target "${(c.targetName ?? '').slice(0, 40)}"` : '',
+    movesMapping(e) ? `target "${(c.targetName ?? '').slice(0, 40)}"` : '',
     `${c.snapshots ?? '?'} snapshots`,
     state,
     ...c.warnings.map((w) => `warning: ${w}`),
@@ -207,29 +196,28 @@ async function main(): Promise<void> {
     if (c.noop) continue;
     const e = c.entry;
     const before = { product_id: c.productId, is_active: c.isActive };
-    const after = e.accion === 'remap' ? { product_id: c.targetId, is_active: c.isActive } : { product_id: c.productId, is_active: false };
+    const after = movesMapping(e) ? { product_id: c.targetId, is_active: c.isActive } : { product_id: c.productId, is_active: false };
     changeLog.write({
       table: 'supermarket_products',
       id: c.mappingId!,
       before,
       after,
-      reason: e.accion === 'remap' ? 'remap_to_ean' : 'pause',
+      reason: changeReason(e),
       context: {
         motivo: e.motivo,
         supermarket_id: e.supermarket_id,
         external_id: e.external_id,
         ean_antes: e.ean_actual,
-        ean_despues: e.accion === 'remap' ? e.ean_nuevo : e.ean_actual,
+        ean_despues: movesMapping(e) ? e.ean_nuevo : e.ean_actual,
         nombre_sitio: c.siteName,
         snapshots: c.snapshots,
       },
     });
     if (!apply) continue;
     // Guarded on the values just read: a mapping changed meanwhile is not touched.
-    const update =
-      e.accion === 'remap'
-        ? db.from('supermarket_products').update({ product_id: c.targetId }).eq('id', c.mappingId!).eq('product_id', c.productId!)
-        : db.from('supermarket_products').update({ is_active: false }).eq('id', c.mappingId!).eq('is_active', true);
+    const update = movesMapping(e)
+      ? db.from('supermarket_products').update({ product_id: c.targetId }).eq('id', c.mappingId!).eq('product_id', c.productId!)
+      : db.from('supermarket_products').update({ is_active: false }).eq('id', c.mappingId!).eq('is_active', true);
     const res = await update.select('id');
     if (res.error) throw res.error;
     if ((res.data?.length ?? 0) !== 1) {

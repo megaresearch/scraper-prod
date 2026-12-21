@@ -52,7 +52,9 @@ export function isContentError(type: string | null | undefined): type is Content
  * listed without a usable price. It is not "Sin stock" until it is confirmed
  * that hiding is how the chain shows it is out of stock: decided 16/12/2026,
  * the client gets no row that day. Only an operator who knows the product's
- * state can mark it ("Discontinuado", or forcing "Sin stock").
+ * state can mark it ("Discontinuado", or forcing "Sin stock"). One exception,
+ * a product without a price at La Genovesa: see NOT_FOUND_WHEN_PRICE_MISSING
+ * (src/orchestrator/publish.ts).
  */
 export const HIDDEN_PRODUCT_ERROR_TYPES = [
   'region_unavailable',

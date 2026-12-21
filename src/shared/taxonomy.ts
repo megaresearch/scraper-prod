@@ -83,7 +83,9 @@ export function lookupTaxonomy(ean: string): TaxonomyEntry | undefined {
 
 /**
  * Full taxonomy catalog keyed by EAN.
- * Built from the client's "Productos (EAN)" sheet (211 products).
+ * Built from the client's "Productos (EAN)" sheet. EANs that sheet does not
+ * have are left out, even when an older listing had them: the flyer matcher
+ * and the in-store app offer every EAN listed here.
  */
 export const TAXONOMY_BY_EAN = new Map<string, TaxonomyEntry>();
 
@@ -187,7 +189,7 @@ const RAW: [string, string, string, string, string, string, string, string][] = 
   ['7791290794962', 'LAVANDINAS', 'GEL', 'VIM', '700', 'LAVANDA', 'LAVANDINAS GEL VIM 700 LAVANDA', 'UNILEVER'],
   ['7791905024248', 'LAVANDINAS', 'GEL', 'ODEX', '700', '', 'LAVANDINAS GEL ODEX 700', 'QUERUCLOR S.R.L.'],
   ['7798270245445', 'LAVANDINAS', 'GEL', 'CHECK', '700', '', 'LAVANDINAS GEL CHECK 700', 'CHANGO MÁS'],
-  ['8480017163226', 'LAVANDINAS', 'GEL', 'DIA', '700', '', 'LAVANDINAS GEL DIA 700', 'DIA'],
+  ['8480017163226', 'LAVANDINAS', 'GEL', 'DIA', '700', '', 'LAVANDINAS GEL DIA 700', 'DÍA'],
   ['7799044030991', 'LAVANDINAS', 'GEL', 'LA ANÓNIMA', '700', '', 'LAVANDINAS GEL LA ANÓNIMA 700', 'LA ANONIMA'],
   ['7790132098459', 'LAVANDINAS', 'REG', 'AYUDÍN', '1L', '', 'LAVANDINAS REG AYUDÍN 1L', 'GRUPO AYUDIN'],
   ['7793253006709', 'LAVANDINAS', 'REG', 'AYUDÍN', '2L', '', 'LAVANDINAS REG AYUDÍN 2L', 'GRUPO AYUDIN'],
@@ -195,13 +197,7 @@ const RAW: [string, string, string, string, string, string, string, string][] = 
   ['7798131250052', 'LAVANDINAS', 'REG', 'HEROE', '1L', '', 'LAVANDINAS REG HEROE 1L', 'FADIAL S.R.L.'],
   ['7798131250045', 'LAVANDINAS', 'REG', 'HEROE', '2L', '', 'LAVANDINAS REG HEROE 2L', 'FADIAL S.R.L.'],
   ['7791905023203', 'LAVANDINAS', 'REG', 'ODEX', '1L', '', 'LAVANDINAS REG ODEX 1L', 'QUERUCLOR S.R.L.'],
-  ['7791905002505', 'LAVANDINAS', 'REG', 'QUERUBIN', '1L', '', 'LAVANDINAS REG QUERUBIN 1L', 'QUERUCLOR S.R.L.'],
-  ['7791905002499', 'LAVANDINAS', 'REG', 'QUERUBIN', '2L', '', 'LAVANDINAS REG QUERUBIN 2L', 'QUERUCLOR S.R.L.'],
-  ['7792389000315', 'LAVANDINAS', 'REG', 'X5', '1L', '', 'LAVANDINAS REG X5 1L', 'SANTIAGO SAENZ'],
-  ['7792389001503', 'LAVANDINAS', 'REG', 'X5', '2L', '', 'LAVANDINAS REG X5 2L', 'SANTIAGO SAENZ'],
-  ['8480017160126', 'LAVANDINAS', 'REG', 'DIA', '2L', '', 'LAVANDINAS REG DIA 2L', 'DIA'],
-  ['7798270241218', 'LAVANDINAS', 'REG', 'CHANGO MÁS', '2L', '', 'LAVANDINAS REG CHANGO MÁS 2L', 'CHANGOMAS'],
-  ['7793699000675', 'LAVANDINAS', 'REG', 'ARO - M&K', '1L', '', 'LAVANDINAS REG ARO - M&K 1L', 'SUPERMERCADOS MAYORISTAS MAKRO S.A.'],
+  ['7793699000675', 'LAVANDINAS', 'REG', 'MAKRO', '1L', '', 'LAVANDINAS REG MAKRO 1L', 'MAKRO'],
   ['7798270247142', 'LAVANDINAS', 'REG', 'ALIADA', '1L', '', 'LAVANDINAS REG ALIADA 1L', 'CHANGO MÁS'],
   ['7798023697415', 'LAVANDINAS', 'REG', 'BONUX', '1L', '', 'LAVANDINAS REG BONUX 1L', 'VITAL'],
   ['7797470130162', 'LAVANDINAS', 'REG', 'ESENCIAL', '1L', '', 'LAVANDINAS REG ESENCIAL 1L', 'MAXICONSUMO'],

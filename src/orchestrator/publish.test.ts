@@ -55,6 +55,20 @@ describe('markerStatusForGap', () => {
     expect(markerStatusForGap(lifecycle, error)).toBe(status);
   });
 
+  it('publishes a product without a price as not found only at the chains that asked for it', () => {
+    expect(markerStatusForGap('active', 'price_missing', 'la-genovesa')).toBe('not_found');
+    expect(markerStatusForGap(null, 'price_missing', 'la-genovesa')).toBe('not_found');
+    expect(markerStatusForGap('out_of_stock', 'price_missing', 'la-genovesa')).toBe('out_of_stock');
+    expect(markerStatusForGap('delisted', 'price_missing', 'la-genovesa')).toBe('delisted');
+    // Only a missing price: a zone that hides it, or a load failure, stays as everywhere.
+    expect(markerStatusForGap('active', 'region_unavailable', 'la-genovesa')).toBe('scrape_failed');
+    expect(markerStatusForGap('active', 'rate_limited', 'la-genovesa')).toBe('scrape_failed');
+    // The other chains keep the rule of 16/12: no row that day.
+    expect(markerStatusForGap('active', 'price_missing', 'another-chain')).toBe('scrape_failed');
+    expect(markerStatusForGap('active', 'price_missing', null)).toBe('scrape_failed');
+    expect(markerStatusForGap('active', 'price_missing')).toBe('scrape_failed');
+  });
+
   it('only gives statuses the database accepts (migration 047)', () => {
     for (const lifecycle of ['active', 'out_of_stock', 'delisted']) {
       for (const error of ['product_not_found', 'rate_limited', null]) {

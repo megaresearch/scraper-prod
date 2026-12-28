@@ -24,6 +24,7 @@ const fake = vi.hoisted(() => {
         if (op === 'in') return (value as unknown[]).map(String).includes(String(v));
         if (op === 'gte') return String(v) >= String(value);
         if (op === 'lte') return String(v) <= String(value);
+        if (op === 'lt') return String(v) < String(value);
         return true;
       });
     }
@@ -42,6 +43,7 @@ const fake = vi.hoisted(() => {
       in: (c: string, v: unknown) => (call.filters.push(['in', c, v]), q),
       gte: (c: string, v: unknown) => (call.filters.push(['gte', c, v]), q),
       lte: (c: string, v: unknown) => (call.filters.push(['lte', c, v]), q),
+      lt: (c: string, v: unknown) => (call.filters.push(['lt', c, v]), q),
       range(a: number, b: number) {
         call.range = [a, b];
         return q;
@@ -73,9 +75,9 @@ beforeEach(() => {
     { id: 'comodin', name: 'Comodin', cadena_display_name: null },
   ];
   fake.tables.client_base = [
-    { ID: 3, Fecha_Relevamiento: '2026-12-01', Cadena: 'MAXI CARREFOUR', EAN: '7790000000017' },
-    { ID: 2, Fecha_Relevamiento: '2026-12-01', Cadena: 'COTO', EAN: '7790000000017' },
-    { ID: 1, Fecha_Relevamiento: '2026-12-01', Cadena: 'COMODIN', EAN: '7790000000017' },
+    { ID: 3, Fecha_Relevamiento: '2026-12-01', Fecha_Creacion: '2026-12-01T09:00:00.000Z', Cadena: 'MAXI CARREFOUR', EAN: '7790000000017' },
+    { ID: 2, Fecha_Relevamiento: '2026-12-01', Fecha_Creacion: '2026-12-01T09:00:00.000Z', Cadena: 'COTO', EAN: '7790000000017' },
+    { ID: 1, Fecha_Relevamiento: '2026-12-01', Fecha_Creacion: '2026-12-01T09:00:00.000Z', Cadena: 'COMODIN', EAN: '7790000000017' },
   ];
 });
 

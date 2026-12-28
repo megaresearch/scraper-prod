@@ -217,7 +217,8 @@ vez al empezar y los imprime, con la versión de las reglas. Con `--apply`, conv
 las pasadas diarias: un hallazgo vivo cuyo último día es posterior al día del backfill no se toca.
 
 Cada día tarda unos segundos (lee la vista del cliente de a un día, porque la vista sin acotar se
-pasa del tiempo máximo).
+pasa del tiempo máximo). Cada lectura de un día filtra `Fecha_Relevamiento` y acota también
+`Fecha_Creacion`, para que Postgres use el índice de `scraped_at`.
 
 ## Cómo se enchufa una regla de precios
 

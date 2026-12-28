@@ -28,7 +28,7 @@ import { db, fetchAllPages, PG_PAGE_SIZE } from '../../shared/db.js';
 import { logger } from '../../shared/logger.js';
 import { DEFAULT_PRICE_RULE_OPTIONS, type PriceMarks, type PriceRuleOptions } from '../../shared/priceRules.js';
 import { loadMonitorThresholds } from '../../monitor/settingsStore.js';
-import { addUtcDays } from './clientBaseWindow.js';
+import { addUtcDays, clientBaseScrapedAtBounds } from './clientBaseWindow.js';
 import { CLIENT_DATA_FLOOR_DATE, todayInBuenosAires } from './exportClientBase.js';
 import {
   PRICE_HISTORY_VIEW_COLUMNS,
@@ -143,14 +143,15 @@ async function loadDayRows(day: string, onPage: (rows: Record<string, unknown>[]
   let count = 0;
   let after: number | null = null;
   for (;;) {
+    const bounds = clientBaseScrapedAtBounds(day, day);
     let query = db
       .from('client_base')
       .select(PRICE_HISTORY_VIEW_COLUMNS.join(','))
       .eq('Fecha_Relevamiento', day)
       // Index hint: the exact day is Fecha_Relevamiento; this range only lets
       // Postgres reach the rows through scraped_at (migration 045).
-      .gte('Fecha_Creacion', `${addUtcDays(day, -1)}T00:00:00Z`)
-      .lt('Fecha_Creacion', `${addUtcDays(day, 2)}T00:00:00Z`);
+      .gte('Fecha_Creacion', bounds.gte)
+      .lt('Fecha_Creacion', bounds.lt);
     if (after !== null) query = query.gt('ID', after);
     const { data, error } = await query.order('ID', { ascending: true }).limit(PG_PAGE_SIZE);
     if (error) throw error;

@@ -22,6 +22,7 @@ import {
   cadenaLabel,
   cadenasForSupermarketFilter,
   clientBaseMonthWindows,
+  clientBaseScrapedAtBounds,
   instorePreviewRowId,
   supermarketFilterValues,
   utcCalendarDate,
@@ -228,6 +229,7 @@ export async function fetchAllClientBase(
 interface Filterable {
   gte(column: string, value: string): Filterable;
   lte(column: string, value: string): Filterable;
+  lt(column: string, value: string): Filterable;
   eq(column: string, value: string): Filterable;
   in(column: string, values: readonly string[]): Filterable;
 }
@@ -235,12 +237,21 @@ interface Filterable {
 /**
  * Apply the client-base filters: the hard floor (hides everything on/before
  * 2026-07-30), dates, chain (resolved Cadena labels), channel, EAN.
+ *
+ * Also bounds `Fecha_Creacion` to the same calendar window. That predicate
+ * does not change which rows match: `Fecha_Relevamiento` is still the exact
+ * day. It only lets Postgres reach those rows through `scraped_at`.
  */
 function restrictClientBase<Q>(query: Q, filters: ClientBaseFilters): Q {
   let q = query as unknown as Filterable;
   q = q.gte('Fecha_Relevamiento', CLIENT_DATA_FLOOR_DATE);
   if (filters.from) q = q.gte('Fecha_Relevamiento', filters.from);
   if (filters.to) q = q.lte('Fecha_Relevamiento', filters.to);
+  const fromDay =
+    filters.from && filters.from > CLIENT_DATA_FLOOR_DATE ? filters.from : CLIENT_DATA_FLOOR_DATE;
+  const toDay = filters.to ?? addUtcDays(utcCalendarDate(new Date().toISOString()), 1);
+  const bounds = clientBaseScrapedAtBounds(fromDay, toDay < fromDay ? fromDay : toDay);
+  q = q.gte('Fecha_Creacion', bounds.gte).lt('Fecha_Creacion', bounds.lt);
   if (filters.canal) q = q.eq('Canal', filters.canal);
   if (filters.ean) q = q.eq('EAN', filters.ean);
   const cadenas = filters.cadenas ?? [];

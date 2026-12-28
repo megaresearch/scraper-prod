@@ -11,10 +11,12 @@
  *     until they are approved);
  *   - historical passes (backfill) read `client_base`, what the client got.
  *
- * The previous `historyDays` always come from `client_base`, one query per day
- * (a bounded day keeps the view under the statement timeout). Rules that look
- * at a product's previous days in a chain use them through
- * MonitorContext.seriesFor.
+ * The previous `historyDays` always come from `client_base`, one query per day.
+ * Each day is filtered by `Fecha_Relevamiento` and also bounded on
+ * `Fecha_Creacion` (`= scraped_at`): the date cast cannot use an index, and
+ * without that bound the view scans `price_snapshots` and hits the statement
+ * timeout. Rules that look at a product's previous days in a chain use them
+ * through MonitorContext.seriesFor.
  *
  * The day's raw snapshots (`price_snapshots`) add what the view does not show:
  * the raw_data flags (regular from history, unparsed offers, anomaly cleanup)
@@ -170,8 +172,18 @@ async function loadViewDay(
   const key = `${view}|${day}`;
   const cached = cache?.views.get(key);
   if (cached) return cached;
+  // Fecha_Relevamiento is scraped_at::date and cannot use an index. The
+  // Fecha_Creacion window is the same pad price-history uses, so Postgres
+  // can reach the day through scraped_at; the exact day stays on the date.
   const rows = await fetchAllPages<Record<string, unknown>>((from, to) =>
-    db.from(view).select(VIEW_COLUMNS).eq('Fecha_Relevamiento', day).order('ID').range(from, to),
+    db
+      .from(view)
+      .select(VIEW_COLUMNS)
+      .eq('Fecha_Relevamiento', day)
+      .gte('Fecha_Creacion', `${addDays(day, -1)}T00:00:00.000Z`)
+      .lt('Fecha_Creacion', `${addDays(day, 2)}T00:00:00.000Z`)
+      .order('ID')
+      .range(from, to),
   );
   const out = rows.map((r) => toClientRow(r, st));
   cache?.views.set(key, out);

@@ -37,6 +37,26 @@ export function addUtcDays(date: string, days: number): string {
 }
 
 /**
+ * `scraped_at` window that covers every `client_base` row of `from`..`to`.
+ *
+ * `Fecha_Relevamiento` is `scraped_at::date`, which no index can serve, so a
+ * day filter alone scans `price_snapshots`. Bounding `Fecha_Creacion`
+ * (`= scraped_at`) lets Postgres use `idx_snap_scraped_at`; the exact day
+ * stays on `Fecha_Relevamiento`. The ±1 day pad is the same one price-history
+ * already uses, and it also covers pending in-store preview rows whose
+ * `Fecha_Creacion` is `created_at`.
+ */
+export function clientBaseScrapedAtBounds(
+  from: string,
+  to: string,
+): { gte: string; lt: string } {
+  return {
+    gte: `${addUtcDays(from, -1)}T00:00:00Z`,
+    lt: `${addUtcDays(to, 2)}T00:00:00Z`,
+  };
+}
+
+/**
  * YYYY-MM-DD of an instant in UTC.
  * Matches `scraped_at::date` while the database timezone is UTC.
  */

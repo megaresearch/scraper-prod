@@ -19,6 +19,7 @@
 
 import { db } from '../../shared/db.js';
 import { getCatalogEans } from '../../shared/catalog.js';
+import { addUtcDays, clientBaseScrapedAtBounds, utcCalendarDate } from './clientBaseWindow.js';
 
 /** One chain that carries a product, with its per-mapping status. */
 export interface CatalogChain {
@@ -146,6 +147,7 @@ async function fetchAll<T>(
   table: string,
   columns: string,
   eqFilter?: { column: string; value: string },
+  scrapedAtBounds?: { gte: string; lt: string },
 ): Promise<T[]> {
   const pageSize = 1000;
   const all: T[] = [];
@@ -153,6 +155,9 @@ async function fetchAll<T>(
   for (;;) {
     let query = db.from(table).select(columns);
     if (eqFilter) query = query.eq(eqFilter.column, eqFilter.value);
+    if (scrapedAtBounds) {
+      query = query.gte('Fecha_Creacion', scrapedAtBounds.gte).lt('Fecha_Creacion', scrapedAtBounds.lt);
+    }
     const { data, error } = await query.range(offset, offset + pageSize - 1);
     if (error) throw error;
     const rows = (data ?? []) as T[];
@@ -341,13 +346,22 @@ async function loadLatestExport(): Promise<{
 }> {
   const byEan = new Map<string, LatestExportEan>();
 
-  const { data: latest, error: latestErr } = await db
-    .from('client_base')
-    .select('Fecha_Relevamiento')
-    .order('Fecha_Relevamiento', { ascending: false })
-    .limit(1)
+  const today = utcCalendarDate(new Date().toISOString());
+  const recentBounds = clientBaseScrapedAtBounds(addUtcDays(today, -30), today);
+  const latestQuery = () =>
+    db.from('client_base').select('Fecha_Relevamiento').order('Fecha_Relevamiento', { ascending: false }).limit(1);
+
+  // Prefer a recent window so the max-date lookup can use scraped_at. If the
+  // last published day is older than that, fall back to the unbounded read.
+  let { data: latest, error: latestErr } = await latestQuery()
+    .gte('Fecha_Creacion', recentBounds.gte)
+    .lt('Fecha_Creacion', recentBounds.lt)
     .maybeSingle();
   if (latestErr) throw latestErr;
+  if (!latest) {
+    ({ data: latest, error: latestErr } = await latestQuery().maybeSingle());
+    if (latestErr) throw latestErr;
+  }
 
   const lastExportDate =
     latest && typeof latest.Fecha_Relevamiento === 'string'
@@ -361,6 +375,7 @@ async function loadLatestExport(): Promise<{
     'client_base',
     'EAN, Precio_MasBajo',
     { column: 'Fecha_Relevamiento', value: lastExportDate },
+    clientBaseScrapedAtBounds(lastExportDate, lastExportDate),
   );
 
   let rowsInLastExport = 0;

@@ -3,6 +3,7 @@ import {
   cadenaLabel,
   cadenasForSupermarketFilter,
   clientBaseMonthWindows,
+  clientBaseScrapedAtBounds,
   instorePreviewRowId,
   supermarketFilterValues,
   utcCalendarDate,
@@ -29,6 +30,22 @@ describe('clientBaseMonthWindows', () => {
 
   it('returns nothing when the end is before the floor', () => {
     expect(clientBaseMonthWindows('2026-12-10', '2026-12-01')).toEqual([]);
+  });
+});
+
+describe('clientBaseScrapedAtBounds', () => {
+  it('pads one day before from and two days after to, matching price-history', () => {
+    expect(clientBaseScrapedAtBounds('2026-12-28', '2026-12-28')).toEqual({
+      gte: '2026-12-27T00:00:00Z',
+      lt: '2026-12-30T00:00:00Z',
+    });
+  });
+
+  it('covers a multi-day window with the same pad', () => {
+    expect(clientBaseScrapedAtBounds('2026-07-31', '2026-08-02')).toEqual({
+      gte: '2026-07-30T00:00:00Z',
+      lt: '2026-08-04T00:00:00Z',
+    });
   });
 });
 

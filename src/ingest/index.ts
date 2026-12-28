@@ -119,7 +119,8 @@ export interface IngestResult {
  */
 export function detectSupermarket(url: string): string {
   const host = new URL(url).host.toLowerCase();
-  if (host.includes('cotodigital')) return 'coto';
+  // Coto moved from cotodigital.com.ar to coto.com.ar (December 2026).
+  if (host.includes('cotodigital') || host === 'coto.com.ar' || host.endsWith('.coto.com.ar')) return 'coto';
   if (host.includes('comerciante.carrefour')) return 'maxi-carrefour';
   if (host.includes('carrefour.com.ar')) return 'carrefour';
   if (host.includes('vea.com.ar')) return 'vea';

@@ -8,7 +8,7 @@ import type { ProductInfo, SupermarketAdapter } from '../adapters/types.js';
 import { logger } from '../shared/logger.js';
 import type { TaxonomyEntry } from '../shared/taxonomy.js';
 import { processJob } from '../worker/processJob.js';
-import { ensureSupermarketProduct, ingestUrl } from './index.js';
+import { detectSupermarket, ensureSupermarketProduct, ingestUrl } from './index.js';
 import { isDuplicateWebMappingError } from './webMapping.js';
 
 /** One call to the fake client, as the code under test built it. */
@@ -301,5 +301,13 @@ describe('isDuplicateWebMappingError', () => {
     expect(isDuplicateWebMappingError({ code: '23503', details: 'Key (supermarket_id, product_id)' })).toBe(false);
     expect(isDuplicateWebMappingError(new Error('boom'))).toBe(false);
     expect(isDuplicateWebMappingError(null)).toBe(false);
+  });
+});
+
+describe('detectSupermarket: Coto', () => {
+  it('recognizes the new coto.com.ar store and the old cotodigital one', () => {
+    expect(detectSupermarket('https://www.coto.com.ar/sitios/cdigi/productos/x/_/R-00591050-00591050-200')).toBe('coto');
+    expect(detectSupermarket('https://coto.com.ar/sitios/cdigi/productos/x/_/R-00591050-00591050-200')).toBe('coto');
+    expect(detectSupermarket('https://www.cotodigital.com.ar/sitios/cdigi/productos/x/_/R-00591050-00591050-200')).toBe('coto');
   });
 });

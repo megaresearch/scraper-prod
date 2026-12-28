@@ -58,7 +58,7 @@ interface CuratedEntry {
 // login, which is too heavy for a quick smoke test (use --from-db for it).
 const CURATED_ENTRIES: CuratedEntry[] = [
   {
-    url: 'https://www.cotodigital.com.ar/sitios/cdigi/productos/lavandina-original-ayudin-2l/_/R-00591050-00591050-200',
+    url: 'https://www.coto.com.ar/sitios/cdigi/productos/lavandina-original-ayudin-2l/_/R-00591050-00591050-200',
   },
   {
     url: 'https://www.carrefour.com.ar/lavandina-odex-1-l/p',

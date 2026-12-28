@@ -227,7 +227,7 @@ const SUPERMARKETS: SupermarketSeed[] = [
   {
     id: 'coto',
     name: 'Coto Digital',
-    base_url: 'https://www.cotodigital.com.ar',
+    base_url: 'https://www.coto.com.ar',
     rate_limit_ms: 250,
     concurrency: 4,
     is_active: true,

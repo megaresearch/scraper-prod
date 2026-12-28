@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseCotoResponse } from './coto.js';
+import { parseCotoResponse, toJsonUrl } from './coto.js';
 import { flattenPromotions } from '../worker/promotions.js';
 import type { Logger } from '../shared/logger.js';
 
@@ -159,5 +159,22 @@ describe('parseCotoResponse — stock (product.sDisp_200)', () => {
       offers: { availability: 'https://schema.org/OutOfStock', priceCurrency: 'ARS' },
     });
     expect(parseCotoResponse(outOfStock, ctx).inStock).toBe(false);
+  });
+});
+
+describe('toJsonUrl — Coto moved to coto.com.ar', () => {
+  const PATH = '/sitios/cdigi/productos/lavandina-original-ayudin-2l/_/R-00591050-00591050-200';
+
+  it('moves a stored URL on the old host to the new one', () => {
+    expect(toJsonUrl(`https://www.cotodigital.com.ar${PATH}`)).toBe(
+      `https://www.coto.com.ar${PATH}?format=json`,
+    );
+    expect(toJsonUrl(`https://cotodigital.com.ar${PATH}`)).toBe(
+      `https://www.coto.com.ar${PATH}?format=json`,
+    );
+  });
+
+  it('leaves a URL on the new host as it is', () => {
+    expect(toJsonUrl(`https://www.coto.com.ar${PATH}`)).toBe(`https://www.coto.com.ar${PATH}?format=json`);
   });
 });

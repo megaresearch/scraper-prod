@@ -14,7 +14,7 @@
  *
  * Example file (urls.txt):
  *   # Coto
- *   https://www.cotodigital.com.ar/sitios/cdigi/productos/foo/_/R-00591050-...
+ *   https://www.coto.com.ar/sitios/cdigi/productos/foo/_/R-00591050-...
  *
  *   # Carrefour
  *   https://www.carrefour.com.ar/foo/p

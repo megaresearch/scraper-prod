@@ -43,8 +43,19 @@ const USER_AGENT =
 const COTO_STOCK_ATTR = 'product.sDisp_200';
 const COTO_IN_STOCK = '1004';
 
-/** Public base URL for building canonical product URLs during EAN discovery. */
-const COTO_BASE_URL = 'https://www.cotodigital.com.ar';
+/**
+ * Public base URL for building canonical product URLs during EAN discovery.
+ *
+ * Coto moved its store from www.cotodigital.com.ar to www.coto.com.ar in
+ * December 2026. The old host only answers with a 301 to the new one, and its
+ * TLS certificate is served without the right intermediate, so Node's fetch
+ * rejects it ("fetch failed", UNABLE_TO_VERIFY_LEAF_SIGNATURE) before the
+ * redirect can be followed. Same paths, same `?format=json` payload.
+ */
+const COTO_BASE_URL = 'https://www.coto.com.ar';
+
+/** Hosts of the old store, moved to COTO_BASE_URL's host before fetching. */
+const COTO_OLD_HOSTS = new Set(['www.cotodigital.com.ar', 'cotodigital.com.ar']);
 
 /**
  * Coto's `sku.dtoPrice` is a JSON-encoded string with this shape.
@@ -123,10 +134,14 @@ function resolveExternalIdFromUrl(canonicalUrl: string): string {
   }
 }
 
-/** Take a canonical URL and append the `?format=json` we need to scrape it. */
-function toJsonUrl(canonicalUrl: string): string {
+/**
+ * Take a canonical URL and append the `?format=json` we need to scrape it.
+ * A URL on the old host is moved to the new one (see COTO_BASE_URL).
+ */
+export function toJsonUrl(canonicalUrl: string): string {
   try {
     const u = new URL(canonicalUrl);
+    if (COTO_OLD_HOSTS.has(u.host.toLowerCase())) u.host = new URL(COTO_BASE_URL).host;
     u.searchParams.set('format', 'json');
     return u.toString();
   } catch {

@@ -20,7 +20,7 @@ import { logger } from '../src/shared/logger.js';
 import { ingestUrl } from '../src/ingest/index.js';
 
 const DEFAULT_URL =
-  'https://www.cotodigital.com.ar/sitios/cdigi/productos/lavandina-original-ayudin-2l/_/R-00591050-00591050-200';
+  'https://www.coto.com.ar/sitios/cdigi/productos/lavandina-original-ayudin-2l/_/R-00591050-00591050-200';
 
 async function main(): Promise<void> {
   const url = process.argv[2] ?? DEFAULT_URL;

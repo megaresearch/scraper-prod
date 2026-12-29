@@ -202,7 +202,9 @@ Same 31-column shape, three changes:
   `PATCH /v1/supermarket-products/:id {is_active:false}` drops out of the export
   entirely. History is retained in the DB and reappears on re-activation. This is
   orthogonal to `lifecycle_status`: a delisted/out-of-stock product stays
-  `is_active` and keeps showing via its marker row.
+  `is_active` and keeps showing via its marker row. Exception (migration 050): a
+  flyer mapping paused because its flyer ended has `keep_history = true` and its
+  past rows stay in the export.
 - **New `Estado` column** exposing `price_snapshots.status` (only the
   client-facing values ever appear, since `scrape_failed` is filtered).
 - **NULL-price-safe** calculated columns (`LEAST`/`GREATEST` ignore NULLs; the

@@ -95,7 +95,8 @@ supermarketProductsRouter.patch('/:id', async (req: Request, res: Response) => {
   if (body.is_active !== undefined) {
     const upd = await db
       .from('supermarket_products')
-      .update({ is_active: body.is_active })
+      // Pausing by hand hides the history too, also on a mapping whose flyer had ended.
+      .update(body.is_active ? { is_active: true } : { is_active: false, keep_history: false })
       .eq('id', id);
     if (upd.error) {
       if (!isDuplicateWebMappingError(upd.error)) throw upd.error;

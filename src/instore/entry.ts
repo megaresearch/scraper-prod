@@ -196,14 +196,21 @@ interface SnapshotMeta {
  * "Sin precio" entries (noPrice) build a MARKER row exactly like the scraper's
  * out_of_stock markers: status='no_price', price/offers all NULL, in_stock=true.
  * The export shows the product with Estado="En stock sin precio" and no price.
+ *
+ * A wholesale price equal to the regular is no discount, so it is not written
+ * as an offer. One above the regular is most likely a typing error and is kept
+ * as typed, so the review and the monitoring can show it.
  */
-function buildSnapshotRow(
+export function buildSnapshotRow(
   supermarketProductId: string,
   prices: SnapshotInput,
   meta: SnapshotMeta,
 ): Record<string, unknown> {
   const wholesale =
-    !prices.noPrice && prices.wholesalePrice != null && prices.wholesalePrice > 0
+    !prices.noPrice &&
+    prices.wholesalePrice != null &&
+    prices.wholesalePrice > 0 &&
+    prices.wholesalePrice !== prices.price
       ? prices.wholesalePrice
       : null;
   const minUnits = prices.noPrice ? null : prices.wholesaleMinUnits ?? null;

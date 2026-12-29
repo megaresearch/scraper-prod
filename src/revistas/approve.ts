@@ -886,7 +886,7 @@ async function undoApprovalEffects(item: ReviewItemRow): Promise<boolean> {
       .eq('status', 'approved')
       .neq('id', item.id);
     if ((count ?? 0) === 0) {
-      await db.from('supermarket_products').update({ is_active: false }).eq('id', spId);
+      await db.from('supermarket_products').update({ is_active: false, keep_history: false }).eq('id', spId);
     }
   }
 
@@ -1003,8 +1003,8 @@ export async function purgeTodayRevistaSnapshotsForMappings(
 /**
  * After magazine B supersedes A (same series): pause mappings that were only
  * approved on the superseded magazines and have NO approval on any CURRENT
- * magazine of this chain. client_base already hides is_active=false, so the
- * export drops them immediately (not just via today's snapshot purge).
+ * magazine of this chain. They get no more prices; their past rows stay in
+ * client_base (keep_history, migration 050) and today's are purged apart.
  *
  * A product also approved on another concurrent series (e.g. GT while MM just
  * arrived) is kept active.
@@ -1051,9 +1051,46 @@ export async function pauseSupersededSeriesMappings(
   return pauseRevistaMappingsNotOnCurrent(supermarketId, candidateSpIds);
 }
 
+/** Mappings per query when reading their approved items (stays under the 1,000-row page). */
+const KEEP_HISTORY_CHUNK = 25;
+
+/**
+ * Of the given mappings, those with an approved item on a magazine that was not
+ * switched off, superseded or not. When paused, they keep their past rows in
+ * the client views (keep_history, migration 050).
+ */
+async function mappingsWithKeptHistory(spIds: string[]): Promise<Set<string>> {
+  const kept = new Set<string>();
+  for (let i = 0; i < spIds.length; i += KEEP_HISTORY_CHUNK) {
+    const { data, error } = await db
+      .from('revista_review_items')
+      .select('resulting_supermarket_product_id, revista_magazines!inner(carry_active)')
+      .in('resulting_supermarket_product_id', spIds.slice(i, i + KEEP_HISTORY_CHUNK))
+      .eq('status', 'approved')
+      .eq('revista_magazines.carry_active', true);
+    if (error) throw error;
+    for (const r of data ?? []) kept.add(r.resulting_supermarket_product_id as string);
+  }
+  return kept;
+}
+
+/**
+ * Hide the history of already paused mappings left without any switched-on
+ * magazine. Only clears the flag: a mapping paused by hand stays hidden.
+ */
+async function hideHistoryWithoutMagazine(pausedSpIds: string[]): Promise<void> {
+  const kept = await mappingsWithKeptHistory(pausedSpIds);
+  const hide = pausedSpIds.filter((id) => !kept.has(id));
+  if (hide.length === 0) return;
+  const { error } = await db.from('supermarket_products').update({ keep_history: false }).in('id', hide);
+  if (error) throw error;
+}
+
 /**
  * Pause the given revista mappings unless they still have an approved review
- * item on a CURRENT (non-superseded) magazine of `supermarketId`.
+ * item on a CURRENT (non-superseded) magazine of `supermarketId`. A mapping
+ * whose flyer ended keeps its past rows in the client views; one whose
+ * magazines were all switched off is hidden with its history.
  * Returns how many mappings were paused. Shared by supersede + reconcile.
  */
 export async function pauseRevistaMappingsNotOnCurrent(
@@ -1089,12 +1126,17 @@ export async function pauseRevistaMappingsNotOnCurrent(
   const toPause = candidateSpIds.filter((id) => !keep.has(id));
   if (toPause.length === 0) return 0;
 
-  const { error } = await db
-    .from('supermarket_products')
-    .update({ is_active: false })
-    .in('id', toPause)
-    .eq('is_active', true);
-  if (error) throw error;
+  const kept = await mappingsWithKeptHistory(toPause);
+  for (const keepHistory of [true, false]) {
+    const ids = toPause.filter((id) => kept.has(id) === keepHistory);
+    if (ids.length === 0) continue;
+    const { error } = await db
+      .from('supermarket_products')
+      .update({ is_active: false, keep_history: keepHistory })
+      .in('id', ids)
+      .eq('is_active', true);
+    if (error) throw error;
+  }
 
   logger.info(
     { supermarketId, paused: toPause.length, kept: candidateSpIds.length - toPause.length },
@@ -1300,6 +1342,7 @@ export async function deactivateMagazine(magazineId: string): Promise<MagazineTo
     .eq('is_active', false);
   if (inErr) throw inErr;
   const inactiveIds = (inactive ?? []).map((r) => r.id as string);
+  await hideHistoryWithoutMagazine(inactiveIds);
   const purgedToday = await purgeTodayRevistaSnapshotsForMappings(inactiveIds);
 
   logger.info(
@@ -1393,9 +1436,9 @@ export async function deleteMagazine(magazineId: string): Promise<MagazineDelete
       .in('id', candidateSpIds)
       .eq('is_active', false);
     if (inErr) throw inErr;
-    purgedToday = await purgeTodayRevistaSnapshotsForMappings(
-      (inactive ?? []).map((r) => r.id as string),
-    );
+    const inactiveIds = (inactive ?? []).map((r) => r.id as string);
+    await hideHistoryWithoutMagazine(inactiveIds);
+    purgedToday = await purgeTodayRevistaSnapshotsForMappings(inactiveIds);
   }
 
   // Free Storage (page images) + resolve any open review alert for this magazine.

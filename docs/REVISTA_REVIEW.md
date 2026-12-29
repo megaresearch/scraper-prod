@@ -732,9 +732,11 @@ show.
   > magazine **B**, only prior magazines **A of the same series** are marked
   > `superseded_by = B` (`superseded_at` set). **Mappings** whose only approvals
   > lived on the superseded magazines (and that are not also approved on another
-  > CURRENT magazine of the chain) are **paused** (`is_active=false`) so
-  > `client_base` drops them. Approving on B reactivates the mapping. History on
-  > prior days is kept. Magazines expose `series_key`, `superseded_by` /
+  > CURRENT magazine of the chain) are **paused** (`is_active=false`): they
+  > get no more prices. Approving on B reactivates the mapping. Their rows of
+  > prior days stay in `client_base` (`keep_history=true`, migration 050).
+  > Switching a magazine off, or deleting it, hides the history of the products
+  > left without any switched-on magazine; pausing by hand hides it too. Magazines expose `series_key`, `superseded_by` /
   > `superseded_at` so the UI can show "Folleto superado" without date heuristics.
   > **Rosental silent republish:** Rosental reuses the same PubHTML5 URL across
   > quincenas; discovery hashes `config.js` (page file list). If they swap prices

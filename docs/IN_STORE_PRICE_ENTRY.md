@@ -140,7 +140,8 @@ back to scanner**, minimal taps.
    | **Observaciones** | short text | no | `note` |
 
    Keep the default path fast: **Precio Regular** is the only required field; the
-   other three are optional (the wholesale price + min-units usually travel
+   other three are optional (a wholesale price equal to the regular is not
+   published as an offer; the wholesale price + min-units usually travel
    together). `POST /v1/in-store/entries` with `{ visit_id, ean, price,
    wholesale_price?, wholesale_min_units?, note? }`.
 5. **"Sin precio / hay stock" button.** When the worker sees the product on the

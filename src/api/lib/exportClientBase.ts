@@ -417,13 +417,21 @@ interface RefSortRow {
  * Reading those rows through the `client_base` view (six joins, then a filter
  * on 91 EANs) does not finish inside Postgres' 8 second statement timeout, so
  * `GET /v1/data/pricing` returned 500 whenever the page contained a competitor.
- * The same rows are an indexed walk: EAN → product → active mapping → snapshots
- * in the date window, with the publish gate applied in memory.
+ * The same rows are an indexed walk: EAN → product → mapping the client views
+ * show → snapshots in the date window, with the publish gate applied in memory.
+ *
+ * The mappings are the ones client_base shows: active, or paused with their
+ * history kept (a flyer product whose flyer ended, migration 050). Reading only
+ * the active ones left the competitors of those flyer days without an index
+ * while the Ayudín row of the same day was still in the client's base.
  *
  * A single-EAN filter on the caller is ignored on purpose: the reference product
  * would otherwise be excluded and every competitor index on that page would be blank.
  * Shared by the pricing endpoint and the export.
  */
+/** PostgREST filter for the mappings the client views show (migration 050). */
+export const CLIENT_VISIBLE_MAPPINGS = 'is_active.eq.true,keep_history.eq.true';
+
 export async function loadAyudinPriceRef(
   filters: ClientBaseFilters,
 ): Promise<Map<string, number>> {
@@ -448,7 +456,7 @@ export async function loadAyudinPriceRef(
           .from('supermarket_products')
           .select('id, product_id, supermarket_id')
           .in('product_id', ids)
-          .eq('is_active', true)
+          .or(CLIENT_VISIBLE_MAPPINGS)
           // Stable order: paging without ORDER BY skips rows past the first 1000.
           .order('id', { ascending: true })
           .range(from, to),

@@ -13,7 +13,12 @@
  *   - a multi-unit deal ("2do al 70%", "3x2") priced per unit, and with a
  *     struck price the lower of the two (decision 1);
  *   - with a struck price, a computed percentage never below the selling
- *     price (the stored double discounts of La Coope and California).
+ *     price (the stored double discounts of La Coope and California);
+ *   - a Cencosud quantity deal is a product deal in any bucket: the "2do al
+ *     70/80%" Jumbo and Disco list under jumbo_prime were stored as loyalty
+ *     deals, in Promoción_2. Their stored type is read again from the raw
+ *     promo (retypeCencosudPromotions) and written back to `promotions`, and
+ *     the deal goes to Promoción_1 with its unit price (F5.5).
  *
  * Only scraped rows (no raw_data.source): flyer and in-store rows have their
  * own writers, and they only ever fill Promoción_1 with a product deal.
@@ -31,6 +36,7 @@ import { db } from '../src/shared/db.js';
 import { flattenPromotions } from '../src/worker/promotions.js';
 import type { Promotion } from '../src/adapters/types.js';
 import { isSecondaryPromo } from '../src/adapters/promoOrder.js';
+import { retypeCencosudPromotions } from '../src/adapters/cencosud-promotions.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { classifyPromoChange, type PromoCols } from './lib/promoChange.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
@@ -141,13 +147,15 @@ async function main(): Promise<void> {
       if (!rows || rows.length === 0) break;
       lastId = rows[rows.length - 1]!.id;
 
-      const pending: { id: number; next: Cols }[] = [];
+      const pending: { id: number; next: Cols & { promotions?: readonly Promotion[] } }[] = [];
       for (const row of rows) {
         stats.scanned++;
         if (row.source) continue;
         const price = n(row.price);
         if (price === null) continue;
-        const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
+        const stored = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
+        const promotions = retypeCencosudPromotions(stored);
+        const retyped = promotions !== stored;
         const flat = flattenPromotions(promotions, price, n(row.list_price));
         // Two product promos stored the other way round: keep the stored order.
         // No rule says which of two product deals goes first.
@@ -167,7 +175,7 @@ async function main(): Promise<void> {
           numEq(row.offer_price_1, flat.offer_price_1) &&
           numEq(row.offer_price_2, flat.offer_price_2) &&
           numEq(row.unit_discount, flat.unit_discount);
-        if (same) continue;
+        if (same && !retyped) continue;
         const before: Cols = {
           promotion_1: row.promotion_1 ?? null,
           promotion_2: row.promotion_2 ?? null,
@@ -175,7 +183,7 @@ async function main(): Promise<void> {
           offer_price_2: n(row.offer_price_2),
           unit_discount: n(row.unit_discount),
         };
-        const reason = classifyPromoChange(before, flat, promotions);
+        const reason = classifyPromoChange(before, flat, promotions, { retyped });
         const mapping = byId.get(row.supermarket_product_id);
         const chain = mapping?.supermarket_id ?? '?';
         stats.toChange++;
@@ -187,15 +195,16 @@ async function main(): Promise<void> {
           bump(stats.client.byReason, reason);
           bump((stats.client.byChainReason[chain] ??= {}), reason);
         }
+        const types = (list: readonly Promotion[]) => list.map((p) => p.type);
         log.write({
           table: 'price_snapshots',
           id: row.id,
-          before,
-          after: { ...flat },
+          before: retyped ? { ...before, promotion_types: types(stored) } : before,
+          after: retyped ? { ...flat, promotion_types: types(promotions) } : { ...flat },
           reason,
           context: { chain, ean: mapping?.ean ?? null, scraped_at: row.scraped_at, price, list_price: n(row.list_price) },
         });
-        pending.push({ id: row.id, next: { ...flat } });
+        pending.push({ id: row.id, next: retyped ? { ...flat, promotions } : { ...flat } });
       }
 
       if (apply && pending.length > 0) {

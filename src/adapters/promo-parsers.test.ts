@@ -6,7 +6,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { mapCencosudPromotions, type BucketedPromo } from './cencosud-promotions.js';
+import { mapCencosudPromotions, retypeCencosudPromotions, type BucketedPromo } from './cencosud-promotions.js';
+import type { Promotion } from './types.js';
 import { extractAtomoPromotions } from './atomo.js';
 import { parseLaReinaHtml } from './la-reina.js';
 import { flattenPromotions } from '../worker/promotions.js';
@@ -87,6 +88,38 @@ describe('mapCencosudPromotions', () => {
     expect(promos.every((p) => p.offerPrice === undefined)).toBe(true);
   });
 
+  it('reads a jumbo_prime "2do al 80%" as the product deal, in Promoción_1 with its unit price (F5.5)', () => {
+    const prime: BucketedPromo = {
+      bucket: 'jumbo_prime',
+      promo: {
+        ...pct30.promo,
+        name: 'PR PRIME 2do al 80% LIMPIAD | Clientes',
+        code: '2do al 80%',
+        effectiveDiscount: '0.40',
+        start: '2026-11-18T00:01:00-03:00',
+        end: '2026-11-24T23:59:00-03:00',
+      },
+    };
+    const promos = mapCencosudPromotions([prime], 3000, new Date('2026-11-18T12:00:00-03:00'));
+    expect(promos).toMatchObject([{ type: 'bundle', description: '2do al 80% — vigente 18/11 al 24/11' }]);
+    expect(flattenPromotions(promos, 3000)).toEqual({
+      promotion_1: '2do al 80% — vigente 18/11 al 24/11',
+      promotion_2: null,
+      offer_price_1: 1800, // 3000 x (1 - 0.80 / 2)
+      offer_price_2: null,
+      unit_discount: 0.4,
+    });
+  });
+
+  it('keeps a card quantity deal as a payment method, in any bucket', () => {
+    const promos = mapCencosudPromotions(
+      [{ bucket: 'jumbo_prime', promo: { ...pct30.promo, code: '2do al 70%', providers: ['galicia'] } }],
+      5700,
+      NOW,
+    );
+    expect(promos.map((p) => p.type)).toEqual(['payment_method']);
+  });
+
   it('skips promos outside their validity window', () => {
     expect(mapCencosudPromotions([pct30], 5700, new Date('2026-11-09T10:00:00-03:00'))).toEqual([]);
   });
@@ -98,6 +131,31 @@ describe('mapCencosudPromotions', () => {
       NOW,
     );
     expect(promos[0]?.offerPrice).toBe(3990);
+  });
+});
+
+describe('retypeCencosudPromotions (stored rows)', () => {
+  const storedPrime: Promotion = {
+    type: 'loyalty',
+    description: '2do al 80% — vigente 18/11 al 24/11',
+    raw: { bucket: 'jumbo_prime', code: '2do al 80%', categoryType: 'segundo_al', providers: [], days: {} },
+  };
+
+  it('types a stored jumbo_prime quantity deal as a bundle', () => {
+    const stored = [storedPrime];
+    const out = retypeCencosudPromotions(stored);
+    expect(out).not.toBe(stored);
+    expect(stored[0]!.type).toBe('loyalty');
+    expect(out.map((p) => p.type)).toEqual(['bundle']);
+    expect(out[0]).toMatchObject({ description: storedPrime.description, raw: storedPrime.raw });
+  });
+
+  it('returns the same array when no type changes', () => {
+    const percent: Promotion = { ...storedPrime, description: '30%', raw: { bucket: 'jumbo_prime', code: '30%' } };
+    const generic: Promotion = { type: 'bundle', description: '2x1', raw: { bucket: 'generic', code: '2x1', providers: [], days: {} } };
+    const carrefour: Promotion = { type: 'loyalty', description: 'PROMO-2do al 50% Mi Crf', raw: { Name: 'PROMO-2do al 50% Mi Crf' } };
+    const list = [percent, generic, carrefour, { type: 'discount' as const, description: '25%' }];
+    expect(retypeCencosudPromotions(list)).toBe(list);
   });
 });
 

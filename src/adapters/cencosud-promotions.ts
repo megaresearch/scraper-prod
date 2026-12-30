@@ -16,9 +16,14 @@
  * Mapping (mirrors Coto + the Carrefour "cash only" decision):
  *   - plain "N%" percentual, generic bucket  -> discount w/ offerPrice (Precio_c_Oferta_1)
  *   - fixed_price "Oferta" below the price   -> discount w/ offerPrice
- *   - multi-unit ("2do al 70%", "2x1", ...)  -> bundle, text only
- *   - card-restricted (providers) / weekday-restricted (days) / loyalty
- *     buckets (jumbo_prime, sgc)              -> text only
+ *   - multi-unit ("2do al 70%", "2x1", ...)  -> bundle, text only, in ANY
+ *     bucket: Jumbo and Disco list their "2do al 70/80%" under jumbo_prime
+ *     ("PR PRIME 2do al 80% … | Clientes"), and the client reads it as the
+ *     product's own deal, for Promoción_1 (F5.5 of the December 2026 report)
+ *   - card-restricted (providers)             -> payment_method, text only
+ *   - weekday-restricted (days)               -> text only
+ *   - anything else in a loyalty bucket
+ *     (jumbo_prime, sgc)                      -> loyalty, text only
  * Every description carries the validity window ("vigente dd/mm al dd/mm").
  */
 
@@ -136,6 +141,46 @@ function fmtMoney(n: number): string {
   return `$${n.toLocaleString('es-AR', { maximumFractionDigits: 2 })}`;
 }
 
+/** A quantity deal by its code: "2do al 70%", "2x1", "3x2". */
+const MULTI_UNIT_CODE_RE = /\d\s*x\s*\d|\d+\s*(?:do|da|ra|er)\b/i;
+
+/** Whether a promo only applies with a card, on some weekdays, or out of the generic bucket. */
+function isConditional(bucket: string, promo: CencosudPromo): boolean {
+  return bucket !== 'generic' || hasEntries(promo.providers) || hasEntries(promo.days);
+}
+
+/**
+ * The type of a conditional promo (see {@link isConditional}): a card deal is
+ * a payment method; a quantity deal is the product's own, whatever bucket
+ * lists it; anything else out of the generic bucket is a loyalty deal.
+ */
+export function cencosudConditionalType(bucket: string, promo: CencosudPromo): Promotion['type'] {
+  if (hasEntries(promo.providers)) return 'payment_method';
+  if (MULTI_UNIT_CODE_RE.test((promo.code ?? '').trim())) return 'bundle';
+  return bucket !== 'generic' ? 'loyalty' : 'unknown';
+}
+
+/**
+ * Stored Cencosud promotions typed again with {@link cencosudConditionalType},
+ * from the `raw` each one keeps (`{ bucket, ...promo }`). For the backfill of
+ * the rows stored while a "2do al 80%" under jumbo_prime was a loyalty deal.
+ * Returns the same array when no type changes.
+ */
+export function retypeCencosudPromotions(promotions: readonly Promotion[]): readonly Promotion[] {
+  let out: Promotion[] | null = null;
+  for (let i = 0; i < promotions.length; i++) {
+    const p = promotions[i]!;
+    const raw = p.raw as (CencosudPromo & { bucket?: unknown }) | null | undefined;
+    if (!raw || typeof raw !== 'object' || typeof raw.bucket !== 'string') continue;
+    if (!isConditional(raw.bucket, raw)) continue;
+    const type = cencosudConditionalType(raw.bucket, raw);
+    if (type === p.type) continue;
+    out ??= [...promotions];
+    out[i] = { ...p, type };
+  }
+  return out ?? promotions;
+}
+
 /**
  * Pure: turn the SKU's Cencosud promos into our `Promotion[]` given the regular
  * shelf `price`. Priced (unconditional single-unit) promos come first so they
@@ -156,13 +201,8 @@ export function mapCencosudPromotions(
     const withValidity = (label: string): string => (validity ? `${label} — ${validity}` : label);
     const raw = { bucket, ...promo };
 
-    const conditional = bucket !== 'generic' || hasEntries(promo.providers) || hasEntries(promo.days);
-    if (conditional) {
-      const type: Promotion['type'] = hasEntries(promo.providers)
-        ? 'payment_method'
-        : bucket !== 'generic'
-          ? 'loyalty'
-          : 'unknown';
+    if (isConditional(bucket, promo)) {
+      const type = cencosudConditionalType(bucket, promo);
       textOnly.push({ type, description: withValidity(code || promo.name || 'Promoción'), raw });
       continue;
     }
@@ -199,7 +239,7 @@ export function mapCencosudPromotions(
 
     // Multi-unit ("2do al 70%", "2x1", ...) and anything unrecognized: text only.
     textOnly.push({
-      type: /\d\s*x\s*\d|\d+\s*(?:do|da|ra|er)\b/i.test(code) ? 'bundle' : 'unknown',
+      type: MULTI_UNIT_CODE_RE.test(code) ? 'bundle' : 'unknown',
       description: withValidity(code || promo.name || 'Promoción'),
       raw,
     });

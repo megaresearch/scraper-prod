@@ -162,7 +162,7 @@ export function discountPctToFraction(
  * bounded so they always fit their DB columns.
  */
 export function flattenPromotions(
-  promotions: Promotion[] | undefined,
+  promotions: readonly Promotion[] | undefined,
   regularPrice: number,
   listPrice?: number | null,
 ): FlatPromotions {

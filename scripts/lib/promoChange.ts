@@ -14,6 +14,13 @@ export type PromoCols = {
 };
 
 export type PromoChangeKind =
+  /**
+   * A quantity deal stored as a loyalty one (Cencosud's "2do al 80%" under
+   * jumbo_prime) moves from Promoción_2 to Promoción_1, with its unit price.
+   */
+  | 'deal_to_p1'
+  /** The same deal typed again, behind another product deal: it stays in Promoción_2, its price or the unit discount may move. */
+  | 'deal_retyped'
   /** A card in Promoción_1, no product deal: Promoción_1 empties, the card goes to Promoción_2. */
   | 'card_p1_to_p2'
   /** A loyalty deal ("Mi Crf") leaves Promoción_1 and its price, and goes to Promoción_2. */
@@ -42,7 +49,20 @@ type SlotKind = 'card' | 'loyalty' | 'primary';
 const near = (a: number | null, b: number | null): boolean =>
   a === null || b === null ? a === b : Math.abs(a - b) < 0.005;
 
-export function classifyPromoChange(before: PromoCols, after: PromoCols, promotions: readonly Promotion[]): PromoChangeKind {
+export interface PromoChangeContext {
+  /** Stored promotions whose type was read again (retypeCencosudPromotions); `promotions` are the retyped ones. */
+  retyped?: boolean;
+}
+
+export function classifyPromoChange(
+  before: PromoCols,
+  after: PromoCols,
+  promotions: readonly Promotion[],
+  ctx: PromoChangeContext = {},
+): PromoChangeKind {
+  if (ctx.retyped) {
+    return before.promotion_2 !== null && after.promotion_1 === before.promotion_2 ? 'deal_to_p1' : 'deal_retyped';
+  }
   const byText = new Map(promotions.map((p) => [p.description, p]));
   const kindOf = (text: string | null): SlotKind | null => {
     if (text === null) return null;

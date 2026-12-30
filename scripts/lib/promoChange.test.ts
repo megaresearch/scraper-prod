@@ -77,6 +77,16 @@ describe('classifyPromoChange', () => {
     expect(kind(before, [card, markdown, deal])).toBe('secondary_dropped');
   });
 
+  it('a Cencosud quantity deal typed again moves to Promoción_1, or stays behind another product deal', () => {
+    const prime: Promotion = { type: 'bundle', description: '2do al 80% — vigente 18/11 al 24/11' };
+    const alone = cols({ promotion_2: prime.description, offer_price_2: 1800 });
+    expect(classifyPromoChange(alone, flattenPromotions([prime], 3000), [prime], { retyped: true })).toBe('deal_to_p1');
+    const behind = cols({ promotion_1: markdown.description, promotion_2: prime.description, offer_price_1: 2250, offer_price_2: 1800, unit_discount: 0.25 });
+    expect(classifyPromoChange(behind, flattenPromotions([markdown, prime], 3000), [markdown, prime], { retyped: true })).toBe(
+      'deal_retyped',
+    );
+  });
+
   it('keeps the earlier reasons for rows whose slots do not move', () => {
     const struck = cols({ promotion_1: '- 35%', offer_price_1: 3591.25, unit_discount: 0.35 });
     expect(kind(struck, [{ type: 'discount', description: '- 35%', discountPct: 35 }], 5525, 8500)).toBe(

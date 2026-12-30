@@ -46,8 +46,43 @@ export interface ApproveVisitInput {
 export interface ApproveVisitResult {
   visitId: string;
   approved: number;
+  /** Includes the entries of paused products (see pausedSkipped). */
   rejected: number;
   snapshots: number;
+  /** Entries rejected because the product's in-store mapping at the chain is paused. */
+  pausedSkipped: number;
+}
+
+/** Appended to the note of an entry left out because its mapping is paused. */
+export const PAUSED_MAPPING_NOTE = 'Producto pausado en esta cadena: no se publica';
+
+function withPausedNote(note: string | null): string {
+  return note ? `${note} · ${PAUSED_MAPPING_NOTE}` : PAUSED_MAPPING_NOTE;
+}
+
+/**
+ * The EANs whose in-store mapping at the chain is paused. A paused mapping
+ * collects nothing: with pause_reason operativa its rows stay visible to the
+ * client (migration 051), so a new one would reach it. Read-only.
+ */
+async function pausedInStoreEans(supermarketId: string, eans: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < eans.length; i += 200) {
+    const { data, error } = await db
+      .from('supermarket_products')
+      .select('id, products:product_id!inner ( ean )')
+      .eq('supermarket_id', supermarketId)
+      .eq('is_active', false)
+      .like('external_id', 'instore-%')
+      .in('products.ean', eans.slice(i, i + 200));
+    if (error) throw error;
+    for (const row of data ?? []) {
+      const joined = (row as { products?: { ean?: string | null } | Array<{ ean?: string | null }> | null }).products;
+      const ean = Array.isArray(joined) ? joined[0]?.ean : joined?.ean;
+      if (ean) out.add(ean);
+    }
+  }
+  return out;
 }
 
 interface VisitRow {
@@ -111,7 +146,7 @@ export async function approveVisit(
 
   const byId = new Map((input.decisions ?? []).map((d) => [d.entryId, d]));
   const nowIso = new Date().toISOString();
-  const result: ApproveVisitResult = { visitId, approved: 0, rejected: 0, snapshots: 0 };
+  const result: ApproveVisitResult = { visitId, approved: 0, rejected: 0, snapshots: 0, pausedSkipped: 0 };
 
   // ---------------------------------------------------------------------------
   // Phase 1 — build the plan (NO DB writes). All validation happens here, before
@@ -171,6 +206,18 @@ export async function approveVisit(
     }
 
     toApprove.push({ entry, ean: entry.ean, price, wholesalePrice, wholesaleMinUnits, noPrice, note });
+  }
+
+  // A product paused at this chain publishes nothing: its entries are rejected
+  // with a note, so the visit still closes and the reason is visible.
+  const pausedEans = await pausedInStoreEans(visit.supermarket_id, [...new Set(toApprove.map((p) => p.ean))]);
+  if (pausedEans.size > 0) {
+    const publishable = toApprove.filter((p) => !pausedEans.has(p.ean));
+    for (const p of toApprove) {
+      if (pausedEans.has(p.ean)) toReject.push({ entry: p.entry, note: withPausedNote(p.note) });
+    }
+    result.pausedSkipped = toApprove.length - publishable.length;
+    toApprove.splice(0, toApprove.length, ...publishable);
   }
 
   // ---------------------------------------------------------------------------

@@ -1029,8 +1029,11 @@ Manage a single product-at-a-supermarket. Full shapes + UI workflows:
 
 ### `PATCH /v1/supermarket-products/:id`
 
-Body may set `is_active` and/or `ean` (at least one required):
-- `{ "is_active": false }` — pause scraping (reversible; price history kept). `true` resumes.
+Body may set `is_active`, `pause_reason` and/or `ean` (at least one required):
+- `{ "is_active": false, "pause_reason": "operativa" }` — pause scraping (reversible; price history kept). `pause_reason` says what happens to the rows the client already received (migration 051): `operativa` (default) keeps them; `fuera_de_catalogo` (not in the client's listing) and `mapeo_incorrecto` (the page was another product) send them with `fl_borrado = 1`. An already paused mapping keeps its reason when none is given.
+- `{ "pause_reason": "mapeo_incorrecto" }` alone — change the reason of a paused mapping. **409 `mapping_active`** on an active one.
+- `{ "is_active": true }` resumes and clears `pause_reason`. Sending a `pause_reason` with `is_active: true` is a 400.
+- The response includes `pause_reason`.
 - `{ "ean": "7791234567890" }` — **bind an EAN**: re-points the mapping to the canonical master for that EAN, fills general columns from the catalog taxonomy, and drops the orphan blank master. Price history preserved. Response includes an `ean_binding` summary. Use to heal EAN-less products (blank `Categoria`/`Marca`/`EAN` in the export).
 - **409 `duplicate_web_mapping`**: once migration 042 is applied, a product has at most one active web mapping per chain. Resuming a web mapping while another one of the product is active at that chain, or binding an active web mapping to an EAN whose product already has one there, answers 409 (the details name the active mapping when known). Pause one of the two first. In-store and flyer mappings are not counted.
 
@@ -1047,6 +1050,11 @@ to rows whose top suggestion is at least that confident. The heal worklist for
 Hard-remove this one mapping + its price history (FK cascade). The master product
 and other chains are untouched. Prefer pause unless the row is genuinely wrong.
 Returns `{ id, deleted: true, removed: { price_snapshots } }`.
+
+**409 `published_history`** (details: `served_rows`) once the client holds rows of
+the mapping (`client_pricing`, `fl_borrado = 0`): pause it with a `pause_reason`
+instead. `DELETE /v1/products/:id` answers the same 409 when any of the product's
+mappings has served rows.
 
 > To remove a product from **every** supermarket, use `DELETE /v1/products/:id`.
 

@@ -21,6 +21,7 @@ import { parseBody, parseQuery, PaginationQuery } from '../lib/parseQuery.js';
 import { buildEanIndex, suggestEansFromIndex } from '../../discovery/eanMatch.js';
 import { catalogWarningFor, type CatalogWarning } from '../../ingest/catalogWarning.js';
 import type { DuplicateWebMappingWarning } from '../../ingest/webMapping.js';
+import { servedRowsOfMappings } from '../../shared/clientPricingStore.js';
 
 export const productsRouter = Router();
 
@@ -352,6 +353,10 @@ productsRouter.get('/:id', async (req: Request, res: Response) => {
 //
 // Use case: cleaning up products that were ingested with bad metadata
 // (wrong name, wrong EAN, etc.) so the operator can re-add them clean.
+//
+// 409 `published_history` once the client holds rows of any of its mappings
+// (client_pricing, fl_borrado = 0): pause those mappings with a pause_reason
+// instead (PATCH /v1/supermarket-products/:id).
 // =============================================================================
 
 productsRouter.delete('/:id', async (req: Request, res: Response) => {
@@ -371,20 +376,26 @@ productsRouter.delete('/:id', async (req: Request, res: Response) => {
     .from('supermarket_products')
     .select('id', { count: 'exact', head: true })
     .eq('product_id', req.params.id);
+  const mappingIdsRes = await db
+    .from('supermarket_products')
+    .select('id')
+    .eq('product_id', req.params.id);
+  if (mappingIdsRes.error) throw mappingIdsRes.error;
+  const mappingIds = (mappingIdsRes.data ?? []).map((m) => String(m.id));
+
+  const served = await servedRowsOfMappings(mappingIds);
+  if (served > 0) {
+    throw ApiError.conflict(
+      `The client already received ${served} rows of this product. Pause its mappings instead, with a pause_reason: ` +
+        'mapeo_incorrecto or fuera_de_catalogo send those rows as deleted (fl_borrado = 1), operativa keeps them.',
+      { code: 'published_history', served_rows: served },
+    );
+  }
+
   const snapshotsRes = await db
     .from('price_snapshots')
     .select('id', { count: 'exact', head: true })
-    .in(
-      'supermarket_product_id',
-      // Subselect the ids of the about-to-be-deleted mappings.
-      // Done client-side via a second fetch to keep the SQL portable.
-      (
-        await db
-          .from('supermarket_products')
-          .select('id')
-          .eq('product_id', req.params.id)
-      ).data?.map((m) => m.id) ?? [],
-    );
+    .in('supermarket_product_id', mappingIds);
 
   const { error: delErr } = await db
     .from('products')

@@ -206,6 +206,38 @@ export async function clientPricingBaselineLoaded(): Promise<boolean> {
   return (data ?? []).length > 0;
 }
 
+/**
+ * How many rows the client holds today (fl_borrado = 0) among the snapshots of
+ * these mappings. Zero before migration 053. Deleting a mapping that has any
+ * would take away rows the client was served: it has to be paused instead.
+ */
+export async function servedRowsOfMappings(mappingIds: readonly string[]): Promise<number> {
+  const snapshotIds: number[] = [];
+  for (const chunk of chunks(mappingIds, PG_IN_CHUNK_SIZE)) {
+    const rows = await fetchAllPages<{ id: number }>((from, to) =>
+      db
+        .from('price_snapshots')
+        .select('id')
+        .in('supermarket_product_id', chunk)
+        .order('id')
+        .range(from, to),
+    );
+    for (const r of rows) snapshotIds.push(Number(r.id));
+  }
+  let served = 0;
+  for (const chunk of chunks(snapshotIds, PG_IN_CHUNK_SIZE)) {
+    const { count, error } = await db
+      .from('client_pricing')
+      .select('pricing_id', { count: 'exact', head: true })
+      .in('pricing_id', chunk)
+      .eq('fl_borrado', 0);
+    if (error && isMissingTable(error)) return 0;
+    if (error) throw error;
+    served += count ?? 0;
+  }
+  return served;
+}
+
 function isMissingTable(err: { code?: string; message?: string }): boolean {
   const msg = err.message ?? '';
   return (

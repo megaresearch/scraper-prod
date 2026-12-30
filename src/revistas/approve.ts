@@ -25,6 +25,7 @@ import type { TaxonomyEntry } from '../shared/taxonomy.js';
 import { normalizeProductLabels } from '../shared/productLabels.js';
 import { ensureMasterProductForEan } from '../instore/resolve.js';
 import { deleteMagazineImages } from './storage.js';
+import { pauseColumns, RESUME_COLUMNS } from '../shared/pauseReason.js';
 import {
   buenosAiresDate,
   choiceFromReviewMark,
@@ -197,7 +198,7 @@ export async function ensureSupermarketProduct(
     if (existing.data.is_active === false) {
       const { error } = await db
         .from('supermarket_products')
-        .update({ is_active: true, metadata: { source: 'revista', magazine_id: magazineId } })
+        .update({ ...RESUME_COLUMNS, metadata: { source: 'revista', magazine_id: magazineId } })
         .eq('id', existing.data.id);
       if (error) throw error;
     }
@@ -876,8 +877,9 @@ async function undoApprovalEffects(item: ReviewItemRow): Promise<boolean> {
     deleted = true;
   }
 
-  // Pause the mapping so carry-forward skips it and client_base hides it,
-  // unless another approved revista item still points at it.
+  // Pause the mapping so carry-forward skips it and the client views drop its
+  // rows (as mapeo_incorrecto: the approval was a mistake), unless another
+  // approved revista item still points at it.
   if (spId) {
     const { count } = await db
       .from('revista_review_items')
@@ -886,7 +888,7 @@ async function undoApprovalEffects(item: ReviewItemRow): Promise<boolean> {
       .eq('status', 'approved')
       .neq('id', item.id);
     if ((count ?? 0) === 0) {
-      await db.from('supermarket_products').update({ is_active: false, keep_history: false }).eq('id', spId);
+      await db.from('supermarket_products').update(pauseColumns('mapeo_incorrecto')).eq('id', spId);
     }
   }
 
@@ -1076,21 +1078,49 @@ async function mappingsWithKeptHistory(spIds: string[]): Promise<Set<string>> {
 
 /**
  * Hide the history of already paused mappings left without any switched-on
- * magazine. Only clears the flag: a mapping paused by hand stays hidden.
+ * magazine: their rows came from magazines the operator took out, so they go
+ * out as mapeo_incorrecto. A mapping already paused with a reason that takes
+ * its rows away keeps that reason. Never resumes a mapping.
  */
 async function hideHistoryWithoutMagazine(pausedSpIds: string[]): Promise<void> {
   const kept = await mappingsWithKeptHistory(pausedSpIds);
-  const hide = pausedSpIds.filter((id) => !kept.has(id));
-  if (hide.length === 0) return;
-  const { error } = await db.from('supermarket_products').update({ keep_history: false }).in('id', hide);
-  if (error) throw error;
+  const candidates = pausedSpIds.filter((id) => !kept.has(id));
+  const relabel: string[] = [];
+  const hideOnly: string[] = [];
+  for (let i = 0; i < candidates.length; i += KEEP_HISTORY_CHUNK) {
+    const { data, error } = await db
+      .from('supermarket_products')
+      .select('id, pause_reason')
+      .in('id', candidates.slice(i, i + KEEP_HISTORY_CHUNK))
+      .eq('is_active', false);
+    if (error) throw error;
+    for (const r of data ?? []) {
+      const keepsRows = r.pause_reason === null || r.pause_reason === undefined || r.pause_reason === 'operativa';
+      (keepsRows ? relabel : hideOnly).push(r.id as string);
+    }
+  }
+  const writes: Array<[string[], Record<string, unknown>]> = [
+    [relabel, { ...pauseColumns('mapeo_incorrecto') }],
+    [hideOnly, { keep_history: false }],
+  ];
+  for (const [ids, columns] of writes) {
+    for (let i = 0; i < ids.length; i += KEEP_HISTORY_CHUNK) {
+      const { error } = await db
+        .from('supermarket_products')
+        .update(columns)
+        .in('id', ids.slice(i, i + KEEP_HISTORY_CHUNK))
+        .eq('is_active', false);
+      if (error) throw error;
+    }
+  }
 }
 
 /**
  * Pause the given revista mappings unless they still have an approved review
  * item on a CURRENT (non-superseded) magazine of `supermarketId`. A mapping
- * whose flyer ended keeps its past rows in the client views; one whose
- * magazines were all switched off is hidden with its history.
+ * whose flyer ended keeps its past rows in the client views (operativa); one
+ * whose magazines were all switched off is hidden with its history
+ * (mapeo_incorrecto).
  * Returns how many mappings were paused. Shared by supersede + reconcile.
  */
 export async function pauseRevistaMappingsNotOnCurrent(
@@ -1132,7 +1162,11 @@ export async function pauseRevistaMappingsNotOnCurrent(
     if (ids.length === 0) continue;
     const { error } = await db
       .from('supermarket_products')
-      .update({ is_active: false, keep_history: keepHistory })
+      .update(
+        keepHistory
+          ? { ...pauseColumns('operativa'), keep_history: true }
+          : pauseColumns('mapeo_incorrecto'),
+      )
       .in('id', ids)
       .eq('is_active', true);
     if (error) throw error;
@@ -1372,7 +1406,7 @@ export async function reactivateMagazine(magazineId: string): Promise<MagazineTo
     // Re-activate the mapping (client_base needs is_active=true).
     const act = await db
       .from('supermarket_products')
-      .update({ is_active: true })
+      .update({ ...RESUME_COLUMNS })
       .eq('id', spId)
       .eq('is_active', false);
     if (act.error) throw act.error;

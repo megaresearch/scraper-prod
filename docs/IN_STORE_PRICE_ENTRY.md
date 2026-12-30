@@ -489,7 +489,11 @@ Flow:
    }
    ```
    Approving materializes each entry into the client base (a run-less snapshot);
-   rejecting discards it. Response: `{ visit_id, approved, rejected, snapshots }`.
+   rejecting discards it. Response: `{ visit_id, approved, rejected, snapshots,
+   paused_skipped }`. An entry whose product is paused at the chain (its in-store
+   mapping has `is_active=false`) publishes nothing: it is rejected with the note
+   "Producto pausado en esta cadena: no se publica" appended, and counted in both
+   `rejected` and `paused_skipped`. Resume the mapping first to publish it.
    The visit then drops out of the pending queue.
 
 Once approved, each price exports **only on its approval day** (a single run-less

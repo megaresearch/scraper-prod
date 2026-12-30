@@ -248,9 +248,9 @@ La respuesta es un objeto con la siguiente estructura:
 | `Desc_Sku_Sitio` | Sí | Descripción del producto tal como figura en el sitio relevado. | `"DESINF.AMBIENTE LYSOFORM ORIGINAL 360 ML."` |
 | `Estado` | Sí | Estado del relevamiento del registro. `Disponible` indica un precio real; cualquier otro valor indica que ese día no hubo precio y explica el motivo (ver [Estados](#51-estados-del-registro-estado)). | `"Disponible"` |
 | `Precio_Regular` | Sí | Precio regular, el habitual de la cadena. **Puede venir vacío (`""`)** cuando `Estado` ≠ `"Disponible"`, y también en un producto disponible cuando la fuente mostró solo el precio de oferta y no hay un regular conocido de esa cadena en los últimos 30 días (ver 5.2). | `"3648"` |
-| `Precio_c_Oferta_1` | Sí | Precio con la promoción de `Promocion_1`. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción. Si la cadena muestra un precio tachado, lleva el precio de venta (o el de la promoción, si es más bajo), aunque `Promocion_1` venga vacío. **Vacío (`""`)** si no hay precio tachado ni promoción del producto (ver 5.3). | `"2999"` |
+| `Precio_c_Oferta_1` | Sí | Precio con la promoción de `Promocion_1`. En una promoción por cantidad (`"2do al 70%"`, `"3x2"`) es el precio por unidad llevando la cantidad de la promoción. Si la cadena muestra un precio tachado, lleva el precio de venta (o el de la promoción, si es más bajo); sin una promoción del producto, `Promocion_1` dice `"Rebaja directa"`. **Vacío (`""`)** si no hay precio tachado ni promoción del producto (ver 5.3). | `"2999"` |
 | `Precio_c_Oferta_2` | Sí | Precio con la promoción de `Promocion_2`, calculado igual que `Precio_c_Oferta_1`, sea del producto, de tarjeta, de medio de pago o de un programa de clientes (ver 5.3). **Vacío (`""`)** si `Promocion_2` viene vacío. | `""` |
-| `Promocion_1` | Sí | Descripción de la promoción del producto. **Vacío (`""`)** si el producto no tiene una promoción propia, aunque tenga una de tarjeta o de un programa de clientes (ver 5.3). | `"2da unidad al 70%"` |
+| `Promocion_1` | Sí | Descripción de la promoción del producto. `"Rebaja directa"` cuando el sitio de la cadena muestra un precio tachado y el producto no tiene una promoción propia. **Vacío (`""`)** si el producto no tiene una promoción propia ni precio tachado, aunque tenga una de tarjeta o de un programa de clientes (ver 5.3). | `"2da unidad al 70%"` |
 | `Promocion_2` | Sí | Una segunda promoción del producto o, si no la hay, la promoción de tarjeta, de medio de pago o de un programa de clientes (ver 5.3). **Vacío (`""`)** si no hay ninguna. | `""` |
 | `Descuento_Unitario` | Sí | Descuento unitario efectivo (0 a 1) derivado de precio de lista vs. precio con oferta. **Vacío (`""`)** si no hay descuento. | `"0.1779"` |
 | `URL` | Sí | URL de la página del producto relevada. | `"https://..."` |
@@ -342,6 +342,9 @@ Cómo se completan las columnas:
   una con su precio. Las de tarjeta o de clientes no se informan.
 - **Solo promociones de tarjeta o de clientes:** `Promocion_1` va vacío y la promoción va en
   `Promocion_2`.
+- **Precio tachado en el sitio de la cadena, sin promoción del producto:** `Promocion_1` dice
+  `"Rebaja directa"`, con el precio de venta en `Precio_c_Oferta_1`. Una de tarjeta o de clientes
+  sigue en `Promocion_2`.
 - **Sin promociones:** las dos columnas van vacías.
 
 Cada precio sale de la promoción de su columna, del tipo que sea: si `Promocion_1` o `Promocion_2`
@@ -366,10 +369,10 @@ Ejemplos, para un producto con precio regular de $1.000:
 | Solo "Tarjeta 15%" | `""` | `""` | `"Tarjeta 15%"` | `"850"` |
 | Solo "2do al 50% Mi Crf" (exclusiva de Mi Carrefour) | `""` | `""` | `"2do al 50% Mi Crf"` | `"750"` |
 | Solo "3 cuotas de $333.33" (sin interés) | `""` | `""` | `"3 cuotas de $333.33"` | `"1000"` |
-| Precio tachado de $1.000, venta a $900, y "Tarjeta 15%" | `""` | `"900"` | `"Tarjeta 15%"` | `"765"` |
+| Precio tachado de $1.000, venta a $900, y "Tarjeta 15%" | `"Rebaja directa"` | `"900"` | `"Tarjeta 15%"` | `"765"` |
 
 En el último caso `Precio_Regular` es `"1000"`: el precio tachado es una rebaja de góndola, para
-todos los compradores, y por eso va en `Precio_c_Oferta_1` aunque no haya texto de promoción. La
+todos los compradores, y por eso va en `Promocion_1` como `"Rebaja directa"`, con el precio de venta en `Precio_c_Oferta_1`. La
 tarjeta se descuenta del precio de venta: $900 menos 15 %, $765.
 
 ---

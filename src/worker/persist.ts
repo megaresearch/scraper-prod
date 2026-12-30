@@ -10,7 +10,7 @@ import { db } from '../shared/db.js';
 import type { Logger } from '../shared/logger.js';
 import type { ScrapeResult } from '../adapters/types.js';
 import type { ClassifiedError } from './classifyError.js';
-import { flattenPromotions } from './promotions.js';
+import { flattenPromotions, withDirectMarkdown } from './promotions.js';
 import { loadLastKnownRegular } from '../shared/regularHistory.js';
 import { decideWebRegular, isWebSource, pageUnread, webOfferSignal } from '../shared/regularPolicy.js';
 
@@ -204,7 +204,11 @@ export async function recordJobSuccess(
   // An offer the adapter saw but doesn't price yet (La Reina, La Genovesa):
   // a mark for the monitoring rule, out of stock or not, never a price.
   if (result.unparsedOffer) regularMarks.unparsed_offer = result.unparsedOffer;
-  const flat = flattenPromotions(result.promotions, result.price, listPrice);
+  // A struck price with no product deal is named "Rebaja directa" (F5.6).
+  const flatScraped = flattenPromotions(result.promotions, result.price, listPrice);
+  const flat = isWebSource(rawData?.source)
+    ? withDirectMarkdown(flatScraped, result.price, listPrice)
+    : flatScraped;
 
   // 1. price_snapshots row
   const snapshotInsert = db.from('price_snapshots').insert({

@@ -3,6 +3,7 @@
  * slot rule (src/adapters/promoOrder.ts). Pure, for the backfill's report.
  */
 import { isInstallmentsPromo, isLoyaltyPromo, isPaymentPromo } from '../../src/adapters/promoOrder.js';
+import { DIRECT_MARKDOWN_TEXT } from '../../src/worker/promotions.js';
 import type { Promotion } from '../../src/adapters/types.js';
 
 export type PromoCols = {
@@ -21,6 +22,8 @@ export type PromoChangeKind =
   | 'deal_to_p1'
   /** The same deal typed again, behind another product deal: it stays in Promoción_2, its price or the unit discount may move. */
   | 'deal_retyped'
+  /** A struck price with no product deal: Promoción_1 gets "Rebaja directa" at the selling price (F5.6). */
+  | 'direct_markdown'
   /** A card in Promoción_1, no product deal: Promoción_1 empties, the card goes to Promoción_2. */
   | 'card_p1_to_p2'
   /** A loyalty deal ("Mi Crf") leaves Promoción_1 and its price, and goes to Promoción_2. */
@@ -63,6 +66,7 @@ export function classifyPromoChange(
   if (ctx.retyped) {
     return before.promotion_2 !== null && after.promotion_1 === before.promotion_2 ? 'deal_to_p1' : 'deal_retyped';
   }
+  if (after.promotion_1 === DIRECT_MARKDOWN_TEXT && before.promotion_1 !== DIRECT_MARKDOWN_TEXT) return 'direct_markdown';
   const byText = new Map(promotions.map((p) => [p.description, p]));
   const kindOf = (text: string | null): SlotKind | null => {
     if (text === null) return null;

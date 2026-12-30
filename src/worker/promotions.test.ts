@@ -15,6 +15,8 @@ import {
   discountPctToFraction,
   installmentsInterestFree,
   textDiscountPct,
+  withDirectMarkdown,
+  DIRECT_MARKDOWN_TEXT,
 } from './promotions.js';
 import type { Promotion } from '../adapters/types.js';
 import { pricePointFromSnapshot } from '../shared/priceRules.js';
@@ -194,6 +196,43 @@ describe('flattenPromotions with a struck price', () => {
   it('ignores a list price that is not above the selling price', () => {
     const flat = flattenPromotions([promo({ type: 'bundle', description: '3x2' })], 1200, 1200);
     expect(flat.offer_price_1).toBe(800);
+  });
+});
+
+describe('withDirectMarkdown: a struck price with no product deal (F5.6)', () => {
+  const named = (promos: Promotion[], price: number, list: number | null) =>
+    withDirectMarkdown(flattenPromotions(promos, price, list), price, list);
+
+  it('names it in Promoción_1 at the selling price', () => {
+    // Carrefour, regular $1.278,67 struck, selling $959.
+    expect(named([], 959, 1278.67)).toEqual({
+      promotion_1: DIRECT_MARKDOWN_TEXT,
+      promotion_2: null,
+      offer_price_1: 959,
+      offer_price_2: null,
+      unit_discount: null,
+    });
+  });
+
+  it('keeps a card or loyalty deal in Promoción_2', () => {
+    const card = promo({ type: 'payment_method', description: 'Tarjeta Carrefour 15%' });
+    expect(named([card], 1000, 1250)).toMatchObject({
+      promotion_1: DIRECT_MARKDOWN_TEXT,
+      offer_price_1: 1000,
+      promotion_2: card.description,
+      offer_price_2: 850,
+    });
+  });
+
+  it('leaves a product deal in Promoción_1 alone', () => {
+    const deal = promo({ type: 'bundle', description: '2do al 70%' });
+    expect(named([deal], 900, 1000)).toMatchObject({ promotion_1: '2do al 70%', offer_price_1: 650 });
+  });
+
+  it('invents no text without a struck price', () => {
+    expect(named([], 959, null).promotion_1).toBeNull();
+    expect(named([], 959, 959).promotion_1).toBeNull();
+    expect(named([], 0, 100).promotion_1).toBeNull();
   });
 });
 

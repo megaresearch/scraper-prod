@@ -156,6 +156,32 @@ export function discountPctToFraction(
 }
 
 /**
+ * Promoción_1's text for a struck web price with no product deal of its own
+ * (F5.6 of the December 2026 report): the site lowered the price without a
+ * named promotion, and the client got an offer price with an empty text.
+ */
+export const DIRECT_MARKDOWN_TEXT = 'Rebaja directa';
+
+/**
+ * Name a bare markdown: with a struck price above the selling price and
+ * Promoción_1 empty, Promoción_1 gets {@link DIRECT_MARKDOWN_TEXT} and
+ * Precio_c_Oferta_1 the selling price (what client_base already showed). A
+ * card or loyalty deal in Promoción_2 stays there. Without a struck price
+ * nothing changes: no text is invented. Only for rows read off a chain's site;
+ * flyers, store visits and prices typed by hand have their own writers.
+ */
+export function withDirectMarkdown(
+  flat: FlatPromotions,
+  sellingPrice: number,
+  listPrice: number | null | undefined,
+): FlatPromotions {
+  if (flat.promotion_1 !== null) return flat;
+  if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) return flat;
+  if (listPrice == null || !Number.isFinite(listPrice) || listPrice <= sellingPrice + 0.005) return flat;
+  return { ...flat, promotion_1: DIRECT_MARKDOWN_TEXT, offer_price_1: round2(sellingPrice) };
+}
+
+/**
  * Flatten the promotions array into the discrete columns the client expects.
  * Each slot gets the price of its own promotion, whatever its kind: a promotion
  * in Promoción_1 or Promoción_2 comes with its Precio_c_Oferta. All outputs are

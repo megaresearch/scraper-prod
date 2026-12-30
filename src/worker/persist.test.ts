@@ -84,3 +84,34 @@ describe('recordJobSuccess and unparsed offers', () => {
     expect(row.raw_data).toEqual({ zoneUsed: 'default' });
   });
 });
+
+describe('recordJobSuccess and a struck price without a promotion (F5.6)', () => {
+  it('names the markdown "Rebaja directa", at the selling price', async () => {
+    const row = await snapshotFor(result({ price: 959, listPrice: 1278.67 }));
+    expect(row).toMatchObject({
+      price: 959,
+      list_price: 1278.67,
+      promotion_1: 'Rebaja directa',
+      offer_price_1: 959,
+      promotion_2: null,
+      offer_price_2: null,
+    });
+    expect(row.promotions).toEqual([]);
+  });
+
+  it('keeps a card in Promoción_2, priced on the selling price', async () => {
+    const card = { type: 'payment_method' as const, description: 'Tarjeta Carrefour 15%' };
+    const row = await snapshotFor(result({ price: 1000, listPrice: 1250, promotions: [card] }));
+    expect(row).toMatchObject({
+      promotion_1: 'Rebaja directa',
+      offer_price_1: 1000,
+      promotion_2: 'Tarjeta Carrefour 15%',
+      offer_price_2: 850,
+    });
+  });
+
+  it('writes no text without a struck price', async () => {
+    const row = await snapshotFor(result({ price: 959, listPrice: 959 }));
+    expect(row).toMatchObject({ promotion_1: null, offer_price_1: null });
+  });
+});

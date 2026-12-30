@@ -18,7 +18,10 @@
  *     70/80%" Jumbo and Disco list under jumbo_prime were stored as loyalty
  *     deals, in Promoción_2. Their stored type is read again from the raw
  *     promo (retypeCencosudPromotions) and written back to `promotions`, and
- *     the deal goes to Promoción_1 with its unit price (F5.5).
+ *     the deal goes to Promoción_1 with its unit price (F5.5);
+ *   - a struck price with no product deal for Promoción_1 is named "Rebaja
+ *     directa", at the selling price; a card stays in Promoción_2 (F5.6,
+ *     withDirectMarkdown). Rows without a struck price get no text.
  *
  * Only scraped rows (no raw_data.source): flyer and in-store rows have their
  * own writers, and they only ever fill Promoción_1 with a product deal.
@@ -33,7 +36,7 @@
  *   npx tsx --env-file=.env scripts/backfill-promo-columns.ts [--chains=a,b] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
  */
 import { db } from '../src/shared/db.js';
-import { flattenPromotions } from '../src/worker/promotions.js';
+import { flattenPromotions, withDirectMarkdown } from '../src/worker/promotions.js';
 import type { Promotion } from '../src/adapters/types.js';
 import { isSecondaryPromo } from '../src/adapters/promoOrder.js';
 import { retypeCencosudPromotions } from '../src/adapters/cencosud-promotions.js';
@@ -156,7 +159,7 @@ async function main(): Promise<void> {
         const stored = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
         const promotions = retypeCencosudPromotions(stored);
         const retyped = promotions !== stored;
-        const flat = flattenPromotions(promotions, price, n(row.list_price));
+        const flat = withDirectMarkdown(flattenPromotions(promotions, price, n(row.list_price)), price, n(row.list_price));
         // Two product promos stored the other way round: keep the stored order.
         // No rule says which of two product deals goes first.
         if (

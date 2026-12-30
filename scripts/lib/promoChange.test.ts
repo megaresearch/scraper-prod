@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { flattenPromotions } from '../../src/worker/promotions.js';
+import { flattenPromotions, withDirectMarkdown } from '../../src/worker/promotions.js';
 import type { Promotion } from '../../src/adapters/types.js';
 import { classifyPromoChange, type PromoCols } from './promoChange.js';
 
@@ -85,6 +85,14 @@ describe('classifyPromoChange', () => {
     expect(classifyPromoChange(behind, flattenPromotions([markdown, prime], 3000), [markdown, prime], { retyped: true })).toBe(
       'deal_retyped',
     );
+  });
+
+  it('a struck price with no product deal gets "Rebaja directa"', () => {
+    const named = (promos: Promotion[], price: number, list: number) =>
+      withDirectMarkdown(flattenPromotions(promos, price, list), price, list);
+    expect(classifyPromoChange(cols({}), named([], 959, 1278.67), [])).toBe('direct_markdown');
+    const withCard = cols({ promotion_2: card.description, offer_price_2: 850 });
+    expect(classifyPromoChange(withCard, named([card], 1000, 1250), [card])).toBe('direct_markdown');
   });
 
   it('keeps the earlier reasons for rows whose slots do not move', () => {

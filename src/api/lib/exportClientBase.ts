@@ -39,18 +39,14 @@ import {
   buildAyudinPriceRef,
   ayudinEans,
 } from '../../shared/priceIndicators.js';
+import { CLIENT_DATA_FLOOR_DATE } from '../../shared/clientPricingRows.js';
 
 /**
- * Client-facing data floor. The client only wants to see data from this date
- * onward — everything on/before 2026-07-30 is hidden from BOTH the pricing API
- * and the export. Applied as a `Fecha_Relevamiento >= floor` filter on every
- * client-facing query (kept here at the query layer, so we don't have to
- * recreate the whole client_base view just to add one WHERE condition).
- *
- * NB: combined with any caller `from`, Supabase applies both, so the effective
- * lower bound is always MAX(from, floor) — the floor can never be bypassed.
+ * Client-facing data floor (src/shared/clientPricingRows.ts). Applied as a
+ * `Fecha_Relevamiento >= floor` filter on every client-facing query. Combined
+ * with any caller `from`, the effective lower bound is MAX(from, floor).
  */
-export const CLIENT_DATA_FLOOR_DATE = '2026-07-31';
+export { CLIENT_DATA_FLOOR_DATE };
 
 /** Filters shared by the pricing and export endpoints. */
 export interface ClientBaseFilters {

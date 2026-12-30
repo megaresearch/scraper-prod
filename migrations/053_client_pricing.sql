@@ -31,7 +31,8 @@
 --   fecha_modificacion  served as Fecha_Modificacion.
 --   cambiado_en         internal: when this row last changed here. What
 --                       modificados_desde reads.
---   hash                md5 of fila and fl_borrado: the sync compares it.
+--   hash                md5 of fila in the served key order: the sync compares
+--                       it, and fl_borrado on its own.
 --
 -- client_pricing_syncs logs every sync: what it would write, what it wrote,
 -- and why it stopped when a run would delete more rows than its cap.

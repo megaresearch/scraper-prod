@@ -48,6 +48,7 @@ import {
   clientPricingSuccess,
 } from '../lib/clientPricing.js';
 import { isCompetitorEan } from '../../shared/priceIndicators.js';
+import { CLIENT_PRICING_READ, loadPricingTablePage, parseModificadosDesde } from '../lib/clientPricingTable.js';
 import { buildCatalogOverview, type CatalogProduct } from '../lib/catalogOverview.js';
 import { buildAnalyticsOverview } from '../lib/analyticsOverview.js';
 
@@ -65,6 +66,11 @@ const PricingQuery = z.object({
   supermarket: z.string().trim().min(1).optional(),
   canal: z.string().trim().min(1).optional(),
   ean: z.string().trim().min(1).optional(),
+  /**
+   * Plan 3, only with CLIENT_PRICING_READ = 'table': rows created, modified or
+   * deleted from this instant on (ISO date and time; without a zone, Argentina).
+   */
+  modificados_desde: z.string().trim().min(1).optional(),
 });
 
 dataRouter.get('/pricing', async (req: Request, res: Response) => {
@@ -80,6 +86,35 @@ dataRouter.get('/pricing', async (req: Request, res: Response) => {
   const q = parsed.data;
   const page = q.page;
   const limit = q.limit;
+
+  if (CLIENT_PRICING_READ === 'table') {
+    let modificadosDesde: string | undefined;
+    if (q.modificados_desde !== undefined) {
+      const parsedDesde = parseModificadosDesde(q.modificados_desde);
+      if (!parsedDesde) {
+        throw ApiError.badRequest(
+          'Parámetros de consulta inválidos: modificados_desde: tiene que ser una fecha y hora ISO, por ejemplo 2027-01-05T08:00:00-03:00',
+        );
+      }
+      modificadosDesde = parsedDesde;
+    }
+    const { rows, total } = await loadPricingTablePage({
+      page,
+      limit,
+      from: q.from,
+      to: q.to,
+      cadenas: await resolveCadenaFilter(q.supermarket),
+      canal: q.canal,
+      ean: q.ean,
+      modificadosDesde,
+    });
+    res.json(clientPricingSuccess(rows, buildPaginacion(page, limit, total)));
+    return;
+  }
+  if (q.modificados_desde !== undefined) {
+    throw ApiError.badRequest('Parámetros de consulta inválidos: modificados_desde: todavía no está disponible');
+  }
+
   const cadenas = await resolveCadenaFilter(q.supermarket);
 
   // When the caller already bounded the dates, the Ayudín reference can run

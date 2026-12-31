@@ -95,8 +95,10 @@ supermarket_products (
   external_id         text        -- their SKU
   external_url        text        -- product page URL
   is_active           bool
-  keep_history        bool        -- only read while paused: true = its flyer ended,
-                                  -- past rows stay in the client views (mig 050)
+  pause_reason        text        -- only while paused (mig 051): operativa keeps the
+                                  -- past rows in the client views; fuera_de_catalogo
+                                  -- and mapeo_incorrecto hide them; NULL = not
+                                  -- classified, hidden. Replaced keep_history (mig 056)
   metadata            jsonb       -- per-mapping config
   created_at          timestamptz
   UNIQUE (supermarket_id, external_id)
@@ -950,8 +952,9 @@ Decisions locked in:
   `is_active=false` skips the mapping in the daily enqueue **and hides it from the
   `client_base` export** (migration 008; same for a chain paused via
   `supermarkets.is_active=false`). History is retained and reappears on re-activate.
-  Exception: a flyer mapping paused because its flyer ended keeps its past rows in
-  the export (`supermarket_products.keep_history`, migration 050).
+  Exception: a mapping paused with `pause_reason = 'operativa'` (migration 051),
+  such as a flyer mapping whose flyer ended, keeps its past rows in the export
+  (migration 055; it replaced `keep_history`, dropped in 056).
   To keep a gone product visible with a marker instead, use `lifecycle_status`.
 - Runtime-editable catalog: `catalog_extra_eans` table (migration `007`) supplements
   the hardcoded `TAXONOMY_BY_EAN`; coverage/discovery read the union via

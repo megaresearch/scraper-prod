@@ -518,6 +518,11 @@ describe('flyerPromotionText: a flyer offer without a text says "Folleto <chain>
     expect(flyerPromotionText({ text: null, chainName: 'Vital', regular: 1389, offer: 1389 })).toBeNull();
   });
 
+  it('a read text goes too when the row has no offer: no Promoción_1 without its price (F5.8)', () => {
+    expect(flyerPromotionText({ text: '3 unidades', chainName: 'Vital', regular: 1356, offer: null })).toBeNull();
+    expect(flyerPromotionText({ text: 'Precio especial', chainName: 'Makro', regular: 1672, offer: 1672 })).toBeNull();
+  });
+
   it('a stored label counts as no text: it goes when the offer goes', () => {
     expect(flyerPromotionText({ text: 'Folleto Vital', chainName: 'Vital', regular: 1389, offer: null })).toBeNull();
     expect(flyerPromotionText({ text: 'Folleto Vital', chainName: 'Vital', regular: 1915, offer: 1389 })).toBe('Folleto Vital');

@@ -326,12 +326,15 @@ export function flyerOfferLabel(chainName: string): string {
 }
 
 /**
- * Promoción_1 of a flyer row, from the columns the client gets: the text read
- * or typed when there is one; otherwise {@link flyerOfferLabel} when the row
- * goes out with an offer below its regular (or with the regular empty), and
- * nothing when it goes out without an offer. A stored label counts as no text,
- * so the rule can run again over its own output (the re-emit, the history).
- * Without the chain's name the text stays as it is.
+ * Promoción_1 of a flyer row, from the columns the client gets. When the row
+ * goes out with an offer below its regular (or with the regular empty): the
+ * text read or typed when there is one, otherwise {@link flyerOfferLabel}.
+ * When it goes out without an offer, nothing, not even a read text: a flyer
+ * price that is not below the regular of the day is not an offer (F5.8), and
+ * a Promoción_1 always comes with its Precio_c_Oferta_1 (client guide §5.3).
+ * A stored label counts as no text, so the rule can run again over its own
+ * output (the re-emit, the history). Without the chain's name the text stays
+ * as it is.
  */
 export function flyerPromotionText(args: {
   text: string | null;
@@ -341,10 +344,10 @@ export function flyerPromotionText(args: {
 }): string | null {
   const text = args.text?.trim() || null;
   if (!args.chainName) return text;
-  const label = flyerOfferLabel(args.chainName);
-  if (text && text !== label) return text;
   const isOffer = args.offer != null && (args.regular == null || args.offer < args.regular - 0.005);
-  return isOffer ? label : null;
+  if (!isOffer) return null;
+  const label = flyerOfferLabel(args.chainName);
+  return text && text !== label ? text : label;
 }
 
 /** The `promotions` jsonb of a flyer row with this Promoción_1. */

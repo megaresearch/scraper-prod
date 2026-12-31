@@ -304,19 +304,26 @@ todas las cadenas, web o folleto:
 
 En esos registros:
 
-- `Precio_Regular` lleva el último precio regular conocido del producto en esa cadena, si es de
-  los últimos 30 días y es más alto que el precio publicado, y `Precio_c_Oferta_1` lleva el
-  precio de oferta.
+- `Precio_Regular` lleva el precio regular del producto en esa cadena ese mismo día (de su web o
+  de la visita al local) o, si ese día no hay, el último de los últimos 30 días, siempre que sea
+  más alto que el precio publicado, y `Precio_c_Oferta_1` lleva el precio de oferta.
 - Si no hay un regular de los últimos 30 días, `Precio_Regular` viene **vacío (`""`)** aunque
   `Estado` sea `"Disponible"`, y el precio está en `Precio_c_Oferta_1`. `DIFF_VS_EDP` e
   `IDX_VS_COMPETENCIA`, que se calculan con el regular, también vienen vacíos.
 - Si el último regular conocido no es más alto que el precio publicado, ese precio va como
   `Precio_Regular`.
 
+En un folleto, `Promocion_1` lleva el texto de la promoción cuando el folleto trae uno (por
+ejemplo `"3 unidades"`). Cuando la oferta no trae texto, sea un precio solo o un precio tachado
+con el de oferta, `Promocion_1` dice `"Folleto"` y el nombre de la cadena (`"Folleto Makro"`),
+como el cartel `"Folleto Maxi"` de la web de Maxi Carrefour.
+
 | Fuente | `Precio_Regular` | `Precio_c_Oferta_1` | `Promocion_1` |
 |--------|------------------|---------------------|---------------|
-| Folleto a $2.199; regular de la cadena hace 10 días: $3.229 | `"3229"` | `"2199"` | `"Folleto"` |
-| Folleto a $2.199; sin regular en los últimos 30 días | `""` | `"2199"` | `"Folleto"` |
+| Folleto a $2.199; regular de la cadena hace 10 días: $3.229 | `"3229"` | `"2199"` | `"Folleto Makro"` |
+| Folleto a $2.199; sin regular en los últimos 30 días | `""` | `"2199"` | `"Folleto Makro"` |
+| Folleto a $900 con el texto "3 unidades"; regular en el local ese mismo día: $1.200, y hace 5 días: $1.100 | `"1200"` | `"900"` | `"3 unidades"` |
+| Folleto con precio tachado de $3.000 y oferta de $2.400, sin texto | `"3000"` | `"2400"` | `"Folleto Makro"` |
 | Página web con el cartel "En oferta" a $2.570, sin tachado; regular de la cadena hace 7 días: $3.756 | `"3756"` | `"2570"` | `"En oferta"` |
 
 Un precio que baja sin ninguna de esas señales (sin tachado, cartel ni promoción) se publica

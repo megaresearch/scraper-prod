@@ -9,16 +9,16 @@
  * Both files are JSON arrays of Pricing_Ids and hold client data: they are
  * read from the paths given, never from the repo.
  *
- * T0 is the start of the run. Per row:
+ * T0 is the start of the run. Every inserted row gets cambiado_en = T0, so the
+ * first download by modificados_desde=T0 brings all of them, with the columns
+ * the client does not have yet (Fuente, fl_borrado). Per row:
  *
- *   served, the client has it          fl 0; Fecha_Modificacion and cambiado_en
- *                                      = Fecha_Creacion, or T0 when it is in
- *                                      --modificados or a served value changed
- *                                      against client_base (the index, D7)
- *   served, the client lacks it        fl 0; Fecha_Modificacion = Fecha_Creacion,
- *                                      cambiado_en = T0 (the first download
- *                                      by modificados_desde brings it)
- *   the client has it, hidden now      fl 1 with its reason; T0 and T0
+ *   served, the client has it          fl 0; Fecha_Modificacion = Fecha_Creacion,
+ *                                      or T0 when it is in --modificados or a
+ *                                      served value changed against client_base
+ *                                      (the index, D7)
+ *   served, the client lacks it        fl 0; Fecha_Modificacion = Fecha_Creacion
+ *   the client has it, hidden now      fl 1 with its reason; Fecha_Modificacion = T0
  *   hidden, never received             not inserted
  *
  * Fecha_Creacion is scraped_at, as the client has it. "Served" means visible in
@@ -164,7 +164,8 @@ async function planBaselineDay(
         const cambio = modificados.has(id) || (old.has(id) && old.get(id) !== hash);
         grupo = cambio ? 'vigente_cliente_modificada' : 'vigente_cliente';
         marca = cambio ? t0 : creacion;
-        rows.push({ ...base, fl_borrado: 0, motivo: null, fecha_modificacion: marca, cambiado_en: marca });
+        // cambiado_en = T0 even unchanged: the client lacks its new columns.
+        rows.push({ ...base, fl_borrado: 0, motivo: null, fecha_modificacion: marca, cambiado_en: t0 });
       }
       bump(grupos, grupo);
     } else if (tiene) {

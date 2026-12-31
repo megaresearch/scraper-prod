@@ -497,6 +497,12 @@ Flow:
    "Producto pausado en esta cadena: no se publica" appended, and counted in both
    `rejected` and `paused_skipped`. Resume the mapping first to publish it.
    The visit then drops out of the pending queue.
+   At chains that also publish flyers (Vital, Makro), approving a visit then
+   re-reads the regular of that day's single-price flyer rows of the visited
+   products: a flyer approved earlier the same day took the chain's previous
+   regular, or none, and the visit's regular is the day's
+   (`src/revistas/flyerRefresh.ts`, see `REVISTA_REVIEW.md` §6). A failure
+   there is logged and reported; the visit stays approved.
 
 Once approved, each price exports **only on its approval day** (a single run-less
 snapshot dated that day). There is no carry-forward, so the price does not re-appear

@@ -1,7 +1,9 @@
 /**
  * approveVisit publishes nothing for a product whose in-store mapping at the
  * chain is paused: with pause_reason operativa (migration 051) its rows stay
- * visible to the client, so a new one would reach it. All data is made up.
+ * visible to the client, so a new one would reach it. Once published, the
+ * day's flyer rows of the products take their regular from the visit. All
+ * data is made up.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +15,8 @@ const state = vi.hoisted(() => ({
   pausedEans: [] as string[],
   materialized: [] as Array<{ ean: string }>,
   upserted: [] as Row[],
+  refreshed: [] as Array<{ supermarketId: string; productIds: string[] }>,
+  refreshFails: false,
 }));
 
 vi.mock('../shared/db.js', () => {
@@ -60,6 +64,14 @@ vi.mock('./entry.js', () => ({
   },
 }));
 
+vi.mock('../revistas/flyerRefresh.js', () => ({
+  refreshSameDayFlyerRegulars: async (args: { supermarketId: string; productIds: string[] }) => {
+    if (state.refreshFails) throw new Error('db down');
+    state.refreshed.push(args);
+    return { checked: 0, updated: 0 };
+  },
+}));
+
 const { approveVisit, PAUSED_MAPPING_NOTE } = await import('./review.js');
 
 const entry = (id: string, ean: string, note: string | null = null): Row => ({
@@ -71,6 +83,8 @@ beforeEach(() => {
   state.pausedEans = [];
   state.materialized = [];
   state.upserted = [];
+  state.refreshed = [];
+  state.refreshFails = false;
 });
 
 describe('approveVisit and paused products', () => {
@@ -89,5 +103,19 @@ describe('approveVisit and paused products', () => {
     expect(skipped.review_status).toBe('rejected');
     expect(skipped.resulting_snapshot_id).toBeNull();
     expect(skipped.note).toBe(`góndola baja · ${PAUSED_MAPPING_NOTE}`);
+  });
+});
+
+describe('approveVisit and the flyer rows of the day', () => {
+  it('asks to decide again the regular of the published products', async () => {
+    await approveVisit('v1', { reviewedBy: 'back' });
+    expect(state.refreshed).toEqual([
+      { supermarketId: 'maxiconsumo', productIds: ['prod-7790000000011', 'prod-7790000000028'] },
+    ]);
+  });
+
+  it('the visit stays approved when that fails', async () => {
+    state.refreshFails = true;
+    await expect(approveVisit('v1', { reviewedBy: 'back' })).resolves.toMatchObject({ approved: 2, snapshots: 2 });
   });
 });

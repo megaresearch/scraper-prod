@@ -313,6 +313,160 @@ export function clientPriceColumns(row: {
   };
 }
 
+// =============================================================================
+// Promoción_1 of a flyer offer without a text (F5.2 of plan 3)
+// =============================================================================
+
+/**
+ * What Promoción_1 says for a flyer offer printed without a text, as Maxi
+ * Carrefour's own "Folleto Maxi" badge does on its site: "Folleto Makro".
+ */
+export function flyerOfferLabel(chainName: string): string {
+  return `Folleto ${chainName.trim()}`;
+}
+
+/**
+ * Promoción_1 of a flyer row, from the columns the client gets: the text read
+ * or typed when there is one; otherwise {@link flyerOfferLabel} when the row
+ * goes out with an offer below its regular (or with the regular empty), and
+ * nothing when it goes out without an offer. A stored label counts as no text,
+ * so the rule can run again over its own output (the re-emit, the history).
+ * Without the chain's name the text stays as it is.
+ */
+export function flyerPromotionText(args: {
+  text: string | null;
+  chainName: string | null;
+  regular: number | null;
+  offer: number | null;
+}): string | null {
+  const text = args.text?.trim() || null;
+  if (!args.chainName) return text;
+  const label = flyerOfferLabel(args.chainName);
+  if (text && text !== label) return text;
+  const isOffer = args.offer != null && (args.regular == null || args.offer < args.regular - 0.005);
+  return isOffer ? label : null;
+}
+
+/** The `promotions` jsonb of a flyer row with this Promoción_1. */
+export function flyerPromotions(text: string | null): Array<{ type: string; description: string }> {
+  return text ? [{ type: 'unknown', description: text }] : [];
+}
+
+// =============================================================================
+// A stored flyer row, decided again (F5.1 of plan 3)
+// =============================================================================
+
+/** The columns of a stored flyer snapshot the refresh reads. */
+export interface StoredFlyerRow {
+  price: number | string;
+  list_price: number | string | null;
+  offer_price_1: number | string | null;
+  promotion_1: string | null;
+  raw_data: Record<string, unknown> | null;
+}
+
+/**
+ * Promoción_1 of a stored flyer row under {@link flyerPromotionText}, from
+ * what the client gets of it; null when it stays as it is.
+ */
+export function storedFlyerPromotion(
+  row: StoredFlyerRow,
+  chainName: string,
+): { promotion_1: string | null; promotions: Array<{ type: string; description: string }> } | null {
+  const num = (v: number | string | null): number | null => (v == null ? null : Number(v));
+  const client = clientPriceColumns({
+    price: Number(row.price),
+    list_price: num(row.list_price),
+    offer_price_1: num(row.offer_price_1),
+    regular_missing: row.raw_data?.regular_missing === true,
+  });
+  const text = flyerPromotionText({ text: row.promotion_1, chainName, ...client });
+  if ((row.promotion_1?.trim() || null) === text) return null;
+  return { promotion_1: text, promotions: flyerPromotions(text) };
+}
+
+/**
+ * The flyer prices a stored row was written from. A regular from history or
+ * flagged missing was not on the page, so the page had a single price; any
+ * other regular above the price was printed next to the offer.
+ */
+export function storedFlyerPrices(row: StoredFlyerRow): SnapshotPrices {
+  const num = (v: number | string | null): number | null => (v == null ? null : Number(v));
+  const raw = row.raw_data ?? {};
+  const inferred = raw.regular_from_history != null || raw.regular_missing === true;
+  return inferred
+    ? { price: Number(row.price), promoPrice: null, promoText: row.promotion_1 }
+    : {
+        price: num(row.list_price) ?? Number(row.price),
+        promoPrice: num(row.offer_price_1),
+        promoText: row.promotion_1,
+      };
+}
+
+/** What changes on a stored flyer row; written as one update. */
+export interface FlyerRowPatch {
+  list_price: number | null;
+  offer_price_1: number | null;
+  raw_data: Record<string, unknown>;
+  /** Present only when Promoción_1 changes. */
+  promotion_1?: string | null;
+  promotions?: Array<{ type: string; description: string }>;
+  source: FlyerRegularSource;
+}
+
+/**
+ * A stored flyer row decided again with the regular known now ({@link
+ * resolveFlyerRegular}, with the history of {@link flyerRegularWindow}); null
+ * when what the client gets does not change (another row with the same
+ * regular is no change). Rows whose regular the flyer printed, or the
+ * operator decided in the review, are left alone. A price that is no longer
+ * below the regular goes out without an offer. With `chainName`, Promoción_1
+ * follows {@link flyerPromotionText}; without it, it is not touched.
+ */
+export function refreshFlyerRow(args: {
+  row: StoredFlyerRow;
+  history: KnownRegular | null;
+  chainName?: string | null;
+}): FlyerRowPatch | null {
+  const { row, history } = args;
+  const raw = row.raw_data ?? {};
+  if (!isRevistaSnapshotSource(typeof raw.source === 'string' ? raw.source : null)) return null;
+  if (raw.regular_from_review != null) return null;
+  const prices = storedFlyerPrices(row);
+  if (prices.price == null || !(prices.price > 0)) return null;
+  const mapped = mapSnapshotPrices(prices);
+  if (!flyerRegularNeedsHistory(mapped, null)) return null;
+  const outcome = resolveFlyerRegular({ mapped, history });
+  const { regular_from_history: _rfh, regular_missing: _rm, ...rest } = raw;
+  void _rfh;
+  void _rm;
+  const nextRaw = { ...rest, ...outcome.marks };
+  const num = (v: number | string | null): number | null => (v == null ? null : Number(v));
+  const client = clientPriceColumns({
+    price: mapped.price,
+    list_price: outcome.listPrice,
+    offer_price_1: outcome.offerPrice1,
+    regular_missing: outcome.marks.regular_missing === true,
+  });
+  const text = args.chainName
+    ? flyerPromotionText({ text: row.promotion_1, chainName: args.chainName, ...client })
+    : row.promotion_1;
+  const textChanged = (text ?? null) !== (row.promotion_1 ?? null);
+  const unchanged =
+    num(row.list_price) === outcome.listPrice &&
+    num(row.offer_price_1) === outcome.offerPrice1 &&
+    (raw.regular_missing === true) === (outcome.marks.regular_missing === true) &&
+    !textChanged;
+  if (unchanged) return null;
+  return {
+    list_price: outcome.listPrice,
+    offer_price_1: outcome.offerPrice1,
+    raw_data: nextRaw,
+    ...(textChanged ? { promotion_1: text, promotions: flyerPromotions(text) } : {}),
+    source: outcome.source,
+  };
+}
+
 /** What the client gets for a review item, and where its regular comes from. */
 export interface ClientPricesPreview {
   /** `approval`: what approving now would write. `snapshot`: the approved row. */

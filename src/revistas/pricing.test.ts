@@ -22,6 +22,11 @@ import {
   previewFromSnapshot,
   parseRegularChoice,
   choiceFromReviewMark,
+  flyerOfferLabel,
+  flyerPromotionText,
+  refreshFlyerRow,
+  storedFlyerPrices,
+  storedFlyerPromotion,
 } from './pricing.js';
 
 describe('mapSnapshotPrices', () => {
@@ -494,5 +499,150 @@ describe('parseRegularChoice / choiceFromReviewMark', () => {
     expect(choiceFromReviewMark({ regular: 1389, reason: 'flyer_price' })).toEqual({ choice: 'flyer_price' });
     expect(choiceFromReviewMark({ regular: 1999, reason: 'manual' })).toEqual({ choice: 'manual', price: 1999 });
     expect(choiceFromReviewMark(undefined)).toBeNull();
+  });
+});
+
+describe('flyerPromotionText: a flyer offer without a text says "Folleto <chain>" (F5.2)', () => {
+  it('labels an offer below the regular, or with the regular empty', () => {
+    expect(flyerOfferLabel('Makro')).toBe('Folleto Makro');
+    expect(flyerPromotionText({ text: null, chainName: 'Makro', regular: 7406, offer: 5999 })).toBe('Folleto Makro');
+    expect(flyerPromotionText({ text: '  ', chainName: 'Rosental', regular: null, offer: 2379 })).toBe('Folleto Rosental');
+  });
+
+  it('keeps the text read or typed', () => {
+    expect(flyerPromotionText({ text: '3 unidades', chainName: 'Vital', regular: 1172, offer: 879 })).toBe('3 unidades');
+  });
+
+  it('no label without an offer, or with an offer not below the regular', () => {
+    expect(flyerPromotionText({ text: null, chainName: 'Vital', regular: 1389, offer: null })).toBeNull();
+    expect(flyerPromotionText({ text: null, chainName: 'Vital', regular: 1389, offer: 1389 })).toBeNull();
+  });
+
+  it('a stored label counts as no text: it goes when the offer goes', () => {
+    expect(flyerPromotionText({ text: 'Folleto Vital', chainName: 'Vital', regular: 1389, offer: null })).toBeNull();
+    expect(flyerPromotionText({ text: 'Folleto Vital', chainName: 'Vital', regular: 1915, offer: 1389 })).toBe('Folleto Vital');
+  });
+
+  it('without the chain name the text stays as it is', () => {
+    expect(flyerPromotionText({ text: null, chainName: null, regular: 7406, offer: 5999 })).toBeNull();
+    expect(flyerPromotionText({ text: 'Folleto Vital', chainName: null, regular: 1389, offer: null })).toBe('Folleto Vital');
+  });
+});
+
+describe('storedFlyerPrices', () => {
+  it('a regular from history or flagged missing was not on the page: a single price', () => {
+    const raw = { source: 'revista', regular_from_history: { regular: 1172, snapshot_id: 1 } };
+    expect(storedFlyerPrices({ price: 879, list_price: 1172, offer_price_1: 879, promotion_1: '3 unidades', raw_data: raw })).toEqual({
+      price: 879,
+      promoPrice: null,
+      promoText: '3 unidades',
+    });
+  });
+
+  it('a regular printed next to the offer stays the regular, the offer the promo', () => {
+    expect(
+      storedFlyerPrices({ price: '5999', list_price: '7406', offer_price_1: '5999', promotion_1: null, raw_data: { source: 'revista' } }),
+    ).toEqual({ price: 7406, promoPrice: 5999, promoText: null });
+  });
+});
+
+describe('refreshFlyerRow: a stored flyer row with the regular known now (F5.1)', () => {
+  const visit = { regular: 3350, snapshotId: 185646, scrapedAt: '2026-08-10T14:40:00Z' };
+  const flyer = (over: Partial<Parameters<typeof refreshFlyerRow>[0]['row']> = {}) => ({
+    price: 2599,
+    list_price: null,
+    offer_price_1: 2599,
+    promotion_1: 'Desde 3 unidades',
+    raw_data: { source: 'revista', regular_missing: true } as Record<string, unknown>,
+    ...over,
+  });
+
+  it('a row left without a regular takes the store visit of that day', () => {
+    expect(refreshFlyerRow({ row: flyer(), history: visit })).toEqual({
+      list_price: 3350,
+      offer_price_1: 2599,
+      raw_data: {
+        source: 'revista',
+        regular_from_history: { regular: 3350, snapshot_id: 185646, scraped_at: '2026-08-10T14:40:00Z', reason: 'flyer_single_price' },
+      },
+      source: 'history',
+    });
+  });
+
+  it('the visit of that day replaces the regular of the week before', () => {
+    const row = flyer({
+      list_price: 3254,
+      raw_data: { source: 'revista', regular_from_history: { regular: 3254, snapshot_id: 9, scraped_at: '2026-08-03T14:00:00Z' } },
+    });
+    expect(refreshFlyerRow({ row, history: visit })).toMatchObject({ list_price: 3350, offer_price_1: 2599, source: 'history' });
+  });
+
+  it('nothing to change when it already carries that regular, from that row or another', () => {
+    const row = flyer({
+      list_price: 3350,
+      raw_data: { source: 'revista', regular_from_history: { regular: 3350, snapshot_id: 185646, scraped_at: visit.scrapedAt } },
+    });
+    expect(refreshFlyerRow({ row, history: visit })).toBeNull();
+    expect(refreshFlyerRow({ row, history: { ...visit, snapshotId: 185700 } })).toBeNull();
+  });
+
+  it('a flyer price not below the regular of the day goes out without an offer', () => {
+    const lower = { ...visit, regular: 2500 };
+    expect(refreshFlyerRow({ row: flyer(), history: lower })).toEqual({
+      list_price: null,
+      offer_price_1: null,
+      raw_data: { source: 'revista' },
+      source: 'flyer',
+    });
+  });
+
+  it('leaves alone a regular the flyer printed, or the operator decided', () => {
+    expect(
+      refreshFlyerRow({ row: flyer({ price: 5999, list_price: 7406, offer_price_1: 5999, raw_data: { source: 'revista' } }), history: visit }),
+    ).toBeNull();
+    const reviewed = flyer({ list_price: null, offer_price_1: null, raw_data: { source: 'revista', regular_from_review: { regular: 2599, reason: 'flyer_price' } } });
+    expect(refreshFlyerRow({ row: reviewed, history: visit })).toBeNull();
+    expect(refreshFlyerRow({ row: flyer({ raw_data: { source: 'instore' } }), history: visit })).toBeNull();
+  });
+
+  it('with the chain name, Promoción_1 follows the offer', () => {
+    const untexted = flyer({ promotion_1: null });
+    expect(refreshFlyerRow({ row: untexted, history: visit, chainName: 'Vital' })).toMatchObject({
+      promotion_1: 'Folleto Vital',
+      promotions: [{ type: 'unknown', description: 'Folleto Vital' }],
+    });
+    const labeled = flyer({ promotion_1: 'Folleto Vital' });
+    const patch = refreshFlyerRow({ row: labeled, history: { ...visit, regular: 2500 }, chainName: 'Vital' });
+    expect(patch).toMatchObject({ offer_price_1: null, promotion_1: null, promotions: [] });
+    expect(refreshFlyerRow({ row: untexted, history: visit })).not.toHaveProperty('promotion_1');
+  });
+});
+
+describe('storedFlyerPromotion: the label on the history (F5.2)', () => {
+  const makro = { price: '5999', list_price: '7406', offer_price_1: '5999', promotion_1: null, raw_data: { source: 'revista' } };
+
+  it('a regular printed next to the offer, without a text', () => {
+    expect(storedFlyerPromotion(makro, 'Makro')).toEqual({
+      promotion_1: 'Folleto Makro',
+      promotions: [{ type: 'unknown', description: 'Folleto Makro' }],
+    });
+  });
+
+  it('a single price with the regular empty', () => {
+    const rosental = { price: 2379, list_price: null, offer_price_1: 2379, promotion_1: null, raw_data: { source: 'revista', regular_missing: true } };
+    expect(storedFlyerPromotion(rosental, 'Rosental')?.promotion_1).toBe('Folleto Rosental');
+  });
+
+  it('nothing for a row with a text, with the label already, or without an offer', () => {
+    expect(storedFlyerPromotion({ ...makro, promotion_1: 'OFERTA' }, 'Makro')).toBeNull();
+    expect(storedFlyerPromotion({ ...makro, promotion_1: 'Folleto Makro' }, 'Makro')).toBeNull();
+    expect(storedFlyerPromotion({ ...makro, list_price: null, offer_price_1: null }, 'Makro')).toBeNull();
+  });
+
+  it('takes a label off a row left without an offer', () => {
+    expect(storedFlyerPromotion({ ...makro, list_price: null, offer_price_1: null, promotion_1: 'Folleto Makro' }, 'Makro')).toEqual({
+      promotion_1: null,
+      promotions: [],
+    });
   });
 });

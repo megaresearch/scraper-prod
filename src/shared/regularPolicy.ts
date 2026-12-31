@@ -178,6 +178,37 @@ export function pickLastRegular(
   return best;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The first instant after the Buenos Aires calendar day of `at` (the day the
+ * export uses). Argentina keeps UTC-3 all year.
+ */
+export function endOfBuenosAiresDay(at: Date): Date {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(at);
+  return new Date(Date.parse(`${day}T00:00:00-03:00`) + DAY_MS);
+}
+
+/**
+ * Where the regular of a flyer price published at `at` comes from: the
+ * chain's store visit or web of that same day, also when it came later that
+ * day, or else the last of the {@link REGULAR_LOOKBACK_DAYS} days before.
+ * The flyer is usually approved in the morning and the store visit in the
+ * afternoon; looking only before the flyer gave it the previous week's
+ * regular (F5.1 of plan 3). As `before`/`days` for {@link pickLastRegular}
+ * and the loader: rows from `at` minus the lookback to the end of its day.
+ */
+export function flyerRegularWindow(at: Date): { before: Date; days: number } {
+  const before = endOfBuenosAiresDay(at);
+  return { before, days: REGULAR_LOOKBACK_DAYS + (before.getTime() - at.getTime()) / DAY_MS };
+}
+
+/** The regular of a flyer price published at `at`, in {@link flyerRegularWindow}. */
+export function pickFlyerRegular(rows: RegularCandidate[], at: Date): KnownRegular | null {
+  const { before, days } = flyerRegularWindow(at);
+  return pickLastRegular(rows, before, days);
+}
+
 /**
  * With the page of the struck price unread, a price this much below the last
  * regular is an offer. Super Mami's offers run from 4 % to 35 % off (Nov-Dec
@@ -288,7 +319,9 @@ export function webDropFromHistory(
  * Decide the regular of a flyer price. With a promo price below the regular
  * read off the page, the page is the source. A single price is the offer:
  * the regular is the last known one, the price itself if that one is not
- * higher, or empty if there is none in the window.
+ * higher, or empty if there is none in the window. The caller picks the last
+ * known one in {@link flyerRegularWindow}: the same day first, even later
+ * that day.
  */
 export function decideFlyerRegular(args: {
   selling: number;

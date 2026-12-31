@@ -22,7 +22,9 @@
  *                               such row is flagged for review.
  *   offer_not_below_regular     An offer price equal to or above the regular. Not
  *                               interest-free installments, priced at the selling
- *                               price on purpose.
+ *                               price on purpose. The writers no longer publish
+ *                               one (F5.8: flattenPromotions, the store visit and
+ *                               the flyer writers): this is the safety net.
  *   far_from_peers              The price is `peerDeviationPct` (50 %) or more away
  *                               from the median of the other chains of the same
  *                               channel family (supermarkets vs wholesalers) that

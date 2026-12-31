@@ -2634,7 +2634,9 @@ price columns blank (same idea as the scraper's out-of-stock rows).
 
 Price mapping into the export: `price` → **Precio_Regular**, `wholesale_price` →
 **Precio_c_Oferta_1**, and `wholesale_min_units` becomes the **Promocion_1** text
-(`"Precio mayorista desde N u."`).
+(`"Precio mayorista desde N u."`). A `wholesale_price` that is not below `price` is
+not an offer: both columns stay empty (one above `price` is kept in the entry and in
+the snapshot's `raw_data.wholesale_not_below_regular`).
 
 **201** with (note: no snapshot yet — that's created on approval):
 

@@ -100,7 +100,7 @@ function recompute(row: SnapRow): NewCols | null {
   const promotions = teasers.map((t) => vtexTeaserPromotion(t.name, t.min));
   const base = row.price == null ? 0 : Number(row.price);
   const list = row.list_price == null ? null : Number(row.list_price);
-  const scraped = flattenPromotions(promotions, base, list);
+  const scraped = flattenPromotions(promotions, base, list, { regularMissing: row.raw_data?.regular_missing === true });
   const flat = isWebSource(row.raw_data?.source) ? withDirectMarkdown(scraped, base, list) : scraped;
   return { ...flat, promotions };
 }

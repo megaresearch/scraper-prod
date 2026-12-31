@@ -351,6 +351,21 @@ describe('resolveFlyerRegular (decision 3 and the operator choice)', () => {
     });
   });
 
+  it('a promo price with the chain regular not above it is the regular, with no offer (F5.8)', () => {
+    const asPromo = mapSnapshotPrices({ price: null, promoPrice: 1672, promoText: 'OFERTA' });
+    const lower = { regular: 1600, snapshotId: 9, scrapedAt: '2026-08-10T13:00:00.000Z' };
+    expect(resolveFlyerRegular({ mapped: asPromo, history: lower })).toEqual({
+      listPrice: null,
+      offerPrice1: null,
+      marks: {},
+      source: 'flyer',
+    });
+    expect(clientPriceColumns({ price: 1672, list_price: null, offer_price_1: null, regular_missing: false })).toEqual({
+      regular: 1672,
+      offer: null,
+    });
+  });
+
   it('"the flyer price is the regular": regular, no offer, only the review mark', () => {
     expect(resolveFlyerRegular({ mapped: single, history: daysAgo, choice: { choice: 'flyer_price' } })).toEqual({
       listPrice: null,

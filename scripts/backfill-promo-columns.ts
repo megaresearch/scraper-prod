@@ -21,7 +21,11 @@
  *     the deal goes to Promoción_1 with its unit price (F5.5);
  *   - a struck price with no product deal for Promoción_1 is named "Rebaja
  *     directa", at the selling price; a card stays in Promoción_2 (F5.6,
- *     withDirectMarkdown). Rows without a struck price get no text.
+ *     withDirectMarkdown). Rows without a struck price get no text;
+ *   - a promotion priced at or above the regular goes in no slot: an offer
+ *     that is not below the regular is not an offer (F5.8). Interest-free
+ *     installments stay, at the selling price. Flyer, in-store and manual
+ *     rows: backfill-offer-not-below-regular.ts.
  *
  * Only scraped rows (no raw_data.source): flyer and in-store rows have their
  * own writers, and they only ever fill Promoción_1 with a product deal.
@@ -74,10 +78,11 @@ interface Row {
   unit_discount: number | string | null;
   supermarket_product_id: string;
   source: string | null;
+  regular_missing: string | null;
 }
 
 const COLS =
-  'id, scraped_at, status, price, list_price, promotions, promotion_1, promotion_2, offer_price_1, offer_price_2, unit_discount, supermarket_product_id, source:raw_data->>source';
+  'id, scraped_at, status, price, list_price, promotions, promotion_1, promotion_2, offer_price_1, offer_price_2, unit_discount, supermarket_product_id, source:raw_data->>source, regular_missing:raw_data->>regular_missing';
 
 type Cols = PromoCols;
 
@@ -159,7 +164,11 @@ async function main(): Promise<void> {
         const stored = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
         const promotions = retypeCencosudPromotions(stored);
         const retyped = promotions !== stored;
-        const flat = withDirectMarkdown(flattenPromotions(promotions, price, n(row.list_price)), price, n(row.list_price));
+        const flat = withDirectMarkdown(
+          flattenPromotions(promotions, price, n(row.list_price), { regularMissing: row.regular_missing === 'true' }),
+          price,
+          n(row.list_price),
+        );
         // Two product promos stored the other way round: keep the stored order.
         // No rule says which of two product deals goes first.
         if (
@@ -186,7 +195,9 @@ async function main(): Promise<void> {
           offer_price_2: n(row.offer_price_2),
           unit_discount: n(row.unit_discount),
         };
-        const reason = classifyPromoChange(before, flat, promotions, { retyped });
+        const list = n(row.list_price);
+        const regular = row.regular_missing === 'true' ? null : list !== null && list > price ? list : price;
+        const reason = classifyPromoChange(before, flat, promotions, { retyped, regular });
         const mapping = byId.get(row.supermarket_product_id);
         const chain = mapping?.supermarket_id ?? '?';
         stats.toChange++;

@@ -95,6 +95,14 @@ describe('classifyPromoChange', () => {
     expect(classifyPromoChange(withCard, named([card], 1000, 1250), [card])).toBe('direct_markdown');
   });
 
+  it('a promotion priced at the regular leaves its slot', () => {
+    const atPrice: Promotion = { type: 'discount', description: 'Precio especial', offerPrice: 1000 };
+    const before = cols({ promotion_1: atPrice.description, offer_price_1: 1000 });
+    expect(classifyPromoChange(before, flattenPromotions([atPrice], 1000), [atPrice], { regular: 1000 })).toBe(
+      'offer_not_below_regular',
+    );
+  });
+
   it('keeps the earlier reasons for rows whose slots do not move', () => {
     const struck = cols({ promotion_1: '- 35%', offer_price_1: 3591.25, unit_discount: 0.35 });
     expect(kind(struck, [{ type: 'discount', description: '- 35%', discountPct: 35 }], 5525, 8500)).toBe(

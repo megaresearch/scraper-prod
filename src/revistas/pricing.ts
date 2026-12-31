@@ -281,7 +281,14 @@ export function resolveFlyerRegular(args: {
   if (decision.kind === 'missing') {
     return { listPrice: null, offerPrice1: offer, marks: { regular_missing: true }, source: 'missing' };
   }
-  return { listPrice: mapped.list_price, offerPrice1: mapped.offer_price_1, marks: {}, source: 'flyer' };
+  // The flyer is the source. With no regular printed above it, a promo price
+  // read off the flyer is the price itself: not below the regular, so not an
+  // offer (F5.8). The text stays, as with "the flyer price is the regular".
+  const offerPrice1 =
+    !printsRegular(mapped) && mapped.offer_price_1 != null && mapped.offer_price_1 >= mapped.price - 0.005
+      ? null
+      : mapped.offer_price_1;
+  return { listPrice: mapped.list_price, offerPrice1, marks: {}, source: 'flyer' };
 }
 
 /**

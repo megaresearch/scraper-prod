@@ -140,9 +140,11 @@ back to scanner**, minimal taps.
    | **Observaciones** | short text | no | `note` |
 
    Keep the default path fast: **Precio Regular** is the only required field; the
-   other three are optional (a wholesale price equal to the regular is not
-   published as an offer; the wholesale price + min-units usually travel
-   together). `POST /v1/in-store/entries` with `{ visit_id, ean, price,
+   other three are optional (a wholesale price that is not below the regular
+   is not published as an offer: equal is no discount, and one above is most
+   likely a typing error, kept in the entry for the review and in the
+   snapshot's `raw_data.wholesale_not_below_regular`; the wholesale price +
+   min-units usually travel together). `POST /v1/in-store/entries` with `{ visit_id, ean, price,
    wholesale_price?, wholesale_min_units?, note? }`.
 5. **"Sin precio / hay stock" button.** When the worker sees the product on the
    shelf but can't read its price, they tap this instead of typing a fake $1/$0.

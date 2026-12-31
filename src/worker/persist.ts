@@ -205,7 +205,9 @@ export async function recordJobSuccess(
   // a mark for the monitoring rule, out of stock or not, never a price.
   if (result.unparsedOffer) regularMarks.unparsed_offer = result.unparsedOffer;
   // A struck price with no product deal is named "Rebaja directa" (F5.6).
-  const flatScraped = flattenPromotions(result.promotions, result.price, listPrice);
+  const flatScraped = flattenPromotions(result.promotions, result.price, listPrice, {
+    regularMissing: regularMarks.regular_missing === true,
+  });
   const flat = isWebSource(rawData?.source)
     ? withDirectMarkdown(flatScraped, result.price, listPrice)
     : flatScraped;

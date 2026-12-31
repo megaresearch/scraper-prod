@@ -236,6 +236,45 @@ describe('withDirectMarkdown: a struck price with no product deal (F5.6)', () =>
   });
 });
 
+describe('an offer that is not below the regular is not an offer (F5.8)', () => {
+  it('drops a promotion priced at or above the selling price, text and price', () => {
+    const same = promo({ description: 'Precio especial', offerPrice: 1000 });
+    expect(flattenPromotions([same], 1000)).toEqual({
+      promotion_1: null,
+      promotion_2: null,
+      offer_price_1: null,
+      offer_price_2: null,
+      unit_discount: null,
+    });
+    expect(flattenPromotions([promo({ description: 'Oferta', offerPrice: 1100 })], 1000).promotion_1).toBeNull();
+  });
+
+  it('lets the next promotion take the slot', () => {
+    const same = promo({ description: 'Precio especial', offerPrice: 1000 });
+    const deal = promo({ type: 'bundle', description: '2do al 70%' });
+    expect(flattenPromotions([same, deal], 1000)).toMatchObject({ promotion_1: '2do al 70%', offer_price_1: 650, promotion_2: null });
+  });
+
+  it('compares with the struck price when there is one', () => {
+    // Struck 1200, selling 1000: an offer of 1100 is below the regular and stays (shown as the lower, 1000).
+    expect(flattenPromotions([promo({ description: 'Oferta', offerPrice: 1100 })], 1000, 1200).promotion_1).toBe('Oferta');
+    expect(flattenPromotions([promo({ description: 'Oferta', offerPrice: 1200 })], 1000, 1200).promotion_1).toBeNull();
+  });
+
+  it('keeps interest-free installments at the selling price', () => {
+    const cuotas = promo({ type: 'payment_method', description: '3 cuotas de $1476.33' });
+    expect(flattenPromotions([cuotas], 4429)).toMatchObject({ promotion_2: cuotas.description, offer_price_2: 4429 });
+  });
+
+  it('keeps the offer when the regular is empty (decision 3)', () => {
+    const typed = promo({ description: 'Precio con descuento', offerPrice: 2900 });
+    expect(flattenPromotions([typed], 2900, null, { regularMissing: true })).toMatchObject({
+      promotion_1: 'Precio con descuento',
+      offer_price_1: 2900,
+    });
+  });
+});
+
 describe('Coto offers keep their published price', () => {
   it('uses precioDescuento and prices the card deal in slot 2', () => {
     const flat = flattenPromotions(

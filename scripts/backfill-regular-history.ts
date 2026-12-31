@@ -430,6 +430,7 @@ async function main(): Promise<void> {
                     Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [],
                     price,
                     listPrice,
+                    { regularMissing: decision.kind === 'missing' },
                   ).offer_price_1;
             changes.push({
               row,
@@ -465,7 +466,9 @@ async function main(): Promise<void> {
             offerPrice1 = num(row.offer_price_1) ?? price;
           } else {
             const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
-            offerPrice1 = flattenPromotions(promotions, price, listPrice).offer_price_1;
+            offerPrice1 = flattenPromotions(promotions, price, listPrice, {
+              regularMissing: decision.kind === 'missing',
+            }).offer_price_1;
           }
           changes.push({ row, chain, ean: mapping.ean, decision, listPrice, offerPrice1 });
           if (decision.kind === 'missing') s.missing = (s.missing ?? 0) + 1;

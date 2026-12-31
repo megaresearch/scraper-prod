@@ -197,22 +197,23 @@ interface SnapshotMeta {
  * out_of_stock markers: status='no_price', price/offers all NULL, in_stock=true.
  * The export shows the product with Estado="En stock sin precio" and no price.
  *
- * A wholesale price equal to the regular is no discount, so it is not written
- * as an offer. One above the regular is most likely a typing error and is kept
- * as typed, so the review and the monitoring can show it.
+ * A wholesale price that is not below the regular is not an offer (F5.8 of
+ * the December 2026 report): no Precio_c_Oferta_1 and no Promocion_1. One
+ * equal to the regular is simply no discount. One above it is most likely a
+ * typing error (both fields swapped, a pack price): the entry keeps it as
+ * typed for the review, and the snapshot keeps it in
+ * raw_data.wholesale_not_below_regular, never as the client's offer.
  */
 export function buildSnapshotRow(
   supermarketProductId: string,
   prices: SnapshotInput,
   meta: SnapshotMeta,
 ): Record<string, unknown> {
-  const wholesale =
-    !prices.noPrice &&
-    prices.wholesalePrice != null &&
-    prices.wholesalePrice > 0 &&
-    prices.wholesalePrice !== prices.price
-      ? prices.wholesalePrice
-      : null;
+  const typed =
+    !prices.noPrice && prices.wholesalePrice != null && prices.wholesalePrice > 0 ? prices.wholesalePrice : null;
+  const below = typed !== null && prices.price != null && typed < prices.price - 0.005;
+  const wholesale = below ? typed : null;
+  const aboveRegular = typed !== null && prices.price != null && typed > prices.price + 0.005 ? typed : null;
   const minUnits = prices.noPrice ? null : prices.wholesaleMinUnits ?? null;
   const promoText = wholesalePromoText(wholesale, minUnits);
   const promotions = promoText
@@ -241,6 +242,7 @@ export function buildSnapshotRow(
       visit_id: meta.visitId,
       no_price: prices.noPrice,
       wholesale_min_units: minUnits,
+      ...(aboveRegular !== null ? { wholesale_not_below_regular: aboveRegular } : {}),
       provincia: meta.location?.provincia ?? null,
       localidad: meta.location?.localidad ?? null,
       direccion: meta.location?.direccion ?? null,

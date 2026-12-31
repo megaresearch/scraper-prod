@@ -15,13 +15,6 @@ export type PromoCols = {
 };
 
 export type PromoChangeKind =
-  /**
-   * A quantity deal stored as a loyalty one (Cencosud's "2do al 80%" under
-   * jumbo_prime) moves from Promoción_2 to Promoción_1, with its unit price.
-   */
-  | 'deal_to_p1'
-  /** The same deal typed again, behind another product deal: it stays in Promoción_2, its price or the unit discount may move. */
-  | 'deal_retyped'
   /** A struck price with no product deal: Promoción_1 gets "Rebaja directa" at the selling price (F5.6). */
   | 'direct_markdown'
   /** A promotion priced at or above the regular leaves its slot: not an offer (F5.8). */
@@ -55,8 +48,6 @@ const near = (a: number | null, b: number | null): boolean =>
   a === null || b === null ? a === b : Math.abs(a - b) < 0.005;
 
 export interface PromoChangeContext {
-  /** Stored promotions whose type was read again (retypeCencosudPromotions); `promotions` are the retyped ones. */
-  retyped?: boolean;
   /** The regular the client sees (struck price or price); null or absent when unknown. */
   regular?: number | null;
 }
@@ -67,9 +58,6 @@ export function classifyPromoChange(
   promotions: readonly Promotion[],
   ctx: PromoChangeContext = {},
 ): PromoChangeKind {
-  if (ctx.retyped) {
-    return before.promotion_2 !== null && after.promotion_1 === before.promotion_2 ? 'deal_to_p1' : 'deal_retyped';
-  }
   if (after.promotion_1 === DIRECT_MARKDOWN_TEXT && before.promotion_1 !== DIRECT_MARKDOWN_TEXT) return 'direct_markdown';
   if (ctx.regular != null && ctx.regular > 0) {
     const notBelow = (offer: number | null): boolean => offer !== null && offer >= (ctx.regular as number) - 0.005;

@@ -51,6 +51,7 @@ function row(over: Partial<ClientRow> & Pick<ClientRow, 'supermarketId' | 'ean'>
     day: DAY,
     canal: 'SPM NACIONAL',
     zone: 'CAPITAL Y GBA',
+    fuente: 'Web',
     productId: `prod-${over.ean}`,
     brand: CATALOG.get(over.ean)?.brand ?? null,
     category: CATALOG.get(over.ean)?.category ?? null,
@@ -240,14 +241,39 @@ describe('Dos filas', () => {
         row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, regular: 1399.9, siteName: 'ESPONJA MORTIMER CUADRICULADA' }),
         row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, regular: 1169.9, siteName: 'ESPONJA MORTIMER CUADRICULADA ANTIBACTERIAL' }),
         // The in-store row of the visit is another zone: not a repeat.
-        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, zone: 'MORENO', regular: 1724.89 }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, zone: 'MORENO', fuente: 'Local', regular: 1724.89 }),
         row({ supermarketId: 'coto', ean: EAN_MORTIMER }),
       ],
     });
     const { findings } = run('duplicate_rows', data);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER });
-    expect(findings[0]!.reason).toMatch(/^2 filas el mismo día en CAPITAL Y GBA/);
+    expect(findings[0]!.reason).toMatch(/^2 filas el mismo día en CAPITAL Y GBA \(Web\)/);
+  });
+
+  it('counts the repeats within each source: a web, a flyer and an in-store row of a day are one row each', () => {
+    const data = input({
+      rows: [
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, fuente: 'Web', regular: 1399.9 }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, fuente: 'Local', regular: 1724.89 }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, fuente: 'Folleto', regular: 1299.9 }),
+      ],
+    });
+    expect(run('duplicate_rows', data).findings).toEqual([]);
+  });
+
+  it('marks two in-store rows of the same day and zone, next to the web one', () => {
+    const data = input({
+      rows: [
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, fuente: 'Web', regular: 1399.9 }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, fuente: 'Local', regular: 1724.89 }),
+        row({ supermarketId: 'maxiconsumo', ean: EAN_MORTIMER, fuente: 'Local', regular: 1650 }),
+      ],
+    });
+    const { findings } = run('duplicate_rows', data);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.reason).toMatch(/^2 filas el mismo día en CAPITAL Y GBA \(Local\)/);
+    expect(findings[0]!.values.zones).toMatchObject([{ fuente: 'Local' }]);
   });
 });
 
@@ -733,7 +759,7 @@ describe('evaluateRules', () => {
     expect(evaluateRules(input(), { phase: 'run' }).version).toBe(MONITOR_RULES_VERSION);
     const tuned = { ...MONITOR_THRESHOLDS, priceGarbage: { minRows: 50, minShare: 0.5 } };
     expect(evaluateRules(input(), { phase: 'run', thresholds: tuned }).version).not.toBe(MONITOR_RULES_VERSION);
-    expect(MONITOR_RULES_VERSION).toMatch(/^3\.[0-9a-f]{8}$/);
+    expect(MONITOR_RULES_VERSION).toMatch(/^4\.[0-9a-f]{8}$/);
   });
 
   it('keys a finding by rule, chain and subject', () => {

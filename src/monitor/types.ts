@@ -39,7 +39,7 @@ export interface RowRawFacts {
   regularMissing: boolean;
 }
 
-/** One row of the client view (`client_base` / `client_base_preview`). */
+/** One visible row of the client view (`client_base_all` / `client_base_all_preview`). */
 export interface ClientRow {
   /** The view's ID: the price_snapshots id. */
   id: number;
@@ -48,6 +48,11 @@ export interface ClientRow {
   supermarketId: string;
   canal: string;
   zone: string | null;
+  /**
+   * Fuente: Web, Folleto or Local (migration 052). The client gets one row per
+   * product, chain, day, zone and source (decision 7 of plan 3).
+   */
+  fuente: string;
   ean: string;
   productId: string | null;
   brand: string | null;

@@ -58,7 +58,7 @@ import type {
 } from './types.js';
 
 /** Bump when a rule's logic changes without a threshold change. */
-export const RULES_LOGIC_VERSION = 3;
+export const RULES_LOGIC_VERSION = 4;
 
 export type RuleGroup = 'captura' | 'listado' | 'repetidas' | 'promociones' | 'precios';
 
@@ -794,7 +794,7 @@ const duplicateRows: MonitorRule = {
     id: 'duplicate_rows',
     title: 'Dos filas',
     group: 'repetidas',
-    description: 'Dos filas del mismo producto, cadena, día y zona en la vista del cliente.',
+    description: 'Dos filas del mismo producto, cadena, día, zona y fuente en la vista del cliente.',
     request: '#3',
     notify: 'summary',
     severity: 'info',
@@ -802,9 +802,11 @@ const duplicateRows: MonitorRule = {
     phases: ALL_PHASES,
   },
   evaluate(input, ctx) {
+    // Within a source: the client gets one row per product, chain, day, zone
+    // and source (plan 3), so a web and an in-store row of a day are not a repeat.
     const groups = new Map<string, ClientRow[]>();
     for (const row of input.rows) {
-      const key = `${row.supermarketId}|${row.ean}|${row.zone ?? ''}`;
+      const key = `${row.supermarketId}|${row.ean}|${row.zone ?? ''}|${row.fuente}`;
       const list = groups.get(key) ?? [];
       list.push(row);
       groups.set(key, list);
@@ -815,8 +817,10 @@ const duplicateRows: MonitorRule = {
       const first = rows[0]!;
       const key = seriesKey(first.supermarketId, first.ean);
       const zone = first.zone ?? 'sin zona';
+      const where = `${zone} (${first.fuente || 'sin fuente'})`;
       const detail = {
         zone: first.zone,
+        fuente: first.fuente,
         rows: rows.map((r) => ({
           snapshot_id: r.id,
           name: r.siteName,
@@ -828,7 +832,7 @@ const duplicateRows: MonitorRule = {
       const existing = out.get(key);
       if (existing) {
         (existing.values.zones as unknown[]).push(detail);
-        existing.reason += ` ${rows.length} en ${zone}.`;
+        existing.reason += ` ${rows.length} en ${where}.`;
         continue;
       }
       out.set(key, {
@@ -838,7 +842,7 @@ const duplicateRows: MonitorRule = {
         ean: first.ean,
         subjectKey: first.productId ?? `ean:${first.ean}`,
         subjectLabel: ctx.productLabel(first.ean, first.siteName),
-        reason: `${rows.length} filas el mismo día en ${zone}: ${rows
+        reason: `${rows.length} filas el mismo día en ${where}: ${rows
           .map((r) => money(r.regular ?? r.lowest))
           .join(' y ')}.`,
         values: { zones: [detail] },

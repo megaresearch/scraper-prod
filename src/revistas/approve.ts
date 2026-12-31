@@ -26,16 +26,22 @@ import { normalizeProductLabels } from '../shared/productLabels.js';
 import { ensureMasterProductForEan } from '../instore/resolve.js';
 import { deleteMagazineImages } from './storage.js';
 import { pauseColumns, RESUME_COLUMNS } from '../shared/pauseReason.js';
+import { flyerRegularWindow } from '../shared/regularPolicy.js';
+import { loadChainName } from './flyerRefresh.js';
 import {
   buenosAiresDate,
   choiceFromReviewMark,
+  clientPriceColumns,
   decideTodayWrite,
+  flyerPromotionText,
+  flyerPromotions,
   flyerRegularNeedsHistory,
   mapSnapshotPrices,
   parseRegularChoice,
   regularChoiceProblem,
   resolveFlyerRegular,
   snapshotPricesFromOverride,
+  storedFlyerPrices,
   type ApprovedOverride,
   type FlyerRegularOutcome,
   type MappedSnapshotColumns,
@@ -234,30 +240,47 @@ export interface EnsureTodaySnapshotArgs {
   regularChoice?: RegularChoice | null;
 }
 
-/**
- * Decision 3: a flyer's single price is an offer. Its regular is the last one
- * known for the product in the chain (30 days), or empty when there is none,
- * unless the operator decided it in the review. The rule is
- * {@link resolveFlyerRegular}; this only loads the history it needs.
- */
-async function applyFlyerRegular(
+/** The chain and product of a mapping, and the chain's name for Promoción_1 ("Folleto Makro"). */
+async function loadFlyerMapping(
   supermarketProductId: string,
-  mapped: MappedSnapshotColumns,
-  choice: RegularChoice | null,
-): Promise<FlyerRegularOutcome> {
-  if (!flyerRegularNeedsHistory(mapped, choice)) {
-    return resolveFlyerRegular({ mapped, history: null, choice });
-  }
+): Promise<{ productId: string; supermarketId: string; chainName: string | null } | null> {
   const sp = await db
     .from('supermarket_products')
     .select('product_id, supermarket_id')
     .eq('id', supermarketProductId)
     .maybeSingle();
   if (sp.error) throw sp.error;
-  const history = sp.data
+  if (!sp.data) return null;
+  const supermarketId = sp.data.supermarket_id as string;
+  return {
+    productId: sp.data.product_id as string,
+    supermarketId,
+    chainName: await loadChainName(supermarketId),
+  };
+}
+
+/**
+ * Decision 3: a flyer's single price is an offer. Its regular is the one
+ * known for the product in the chain on that day (store visit or web) or the
+ * last of 30 days, or empty when there is none, unless the operator decided
+ * it in the review. The rule is {@link resolveFlyerRegular}; this only loads
+ * the history it needs.
+ */
+async function applyFlyerRegular(
+  mapping: { productId: string; supermarketId: string } | null,
+  mapped: MappedSnapshotColumns,
+  choice: RegularChoice | null,
+  rewrittenId: number | null,
+): Promise<FlyerRegularOutcome> {
+  if (!flyerRegularNeedsHistory(mapped, choice)) {
+    return resolveFlyerRegular({ mapped, history: null, choice });
+  }
+  const history = mapping
     ? await loadLastKnownRegular({
-        productId: sp.data.product_id as string,
-        supermarketId: sp.data.supermarket_id as string,
+        productId: mapping.productId,
+        supermarketId: mapping.supermarketId,
+        ...flyerRegularWindow(new Date()),
+        excludeSnapshotIds: rewrittenId != null ? [rewrittenId] : [],
       })
     : null;
   return resolveFlyerRegular({ mapped, history, choice });
@@ -277,7 +300,7 @@ export async function ensureTodayRevistaSnapshot(
   args: EnsureTodaySnapshotArgs,
 ): Promise<number> {
   const mapped = mapSnapshotPrices(args.prices);
-  const regular = await applyFlyerRegular(args.supermarketProductId, mapped, args.regularChoice ?? null);
+  const mapping = await loadFlyerMapping(args.supermarketProductId);
   const today = buenosAiresDate();
   const tierUsed = args.tierUsed ?? 'ai';
   const rawSource = args.rawSource ?? 'revista';
@@ -304,6 +327,19 @@ export async function ensureTodayRevistaSnapshot(
   }
 
   const action = decideTodayWrite(todayId);
+  // The row rewritten in place does not prove its own regular (a price the
+  // operator had confirmed as the regular would otherwise keep itself).
+  const regular = await applyFlyerRegular(mapping, mapped, args.regularChoice ?? null, todayId);
+  const promotion1 = flyerPromotionText({
+    text: mapped.promotion_1,
+    chainName: mapping?.chainName ?? null,
+    ...clientPriceColumns({
+      price: mapped.price,
+      list_price: regular.listPrice,
+      offer_price_1: regular.offerPrice1,
+      regular_missing: regular.marks.regular_missing === true,
+    }),
+  });
   const rawData: Record<string, unknown> = { source: rawSource, ...regular.marks };
   if (args.fromSnapshotId != null) rawData.from_snapshot_id = args.fromSnapshotId;
 
@@ -316,8 +352,8 @@ export async function ensureTodayRevistaSnapshot(
     currency: 'ARS',
     tier_used: tierUsed,
     status: 'ok',
-    promotions: mapped.promotions,
-    promotion_1: mapped.promotion_1,
+    promotions: flyerPromotions(promotion1),
+    promotion_1: promotion1,
     offer_price_1: regular.offerPrice1,
     raw_data: rawData,
     site_product_name: args.siteProductName,
@@ -1320,21 +1356,13 @@ async function reEmitTodayFromLatest(spId: string): Promise<boolean> {
 
   // A regular taken from history was not on the page: re-emit the page's
   // single price, so the regular is looked up again instead of being carried
-  // forward as if the flyer had shown it.
-  const inferred =
-    snap.raw_data?.regular_from_history != null || snap.raw_data?.regular_missing === true;
-  // The operator's choice rides along, or the re-emit would apply decision 3
-  // to a price he confirmed as the regular.
+  // forward as if the flyer had shown it (storedFlyerPrices). The operator's
+  // choice rides along, or the re-emit would apply decision 3 to a price he
+  // confirmed as the regular.
   const regularChoice = choiceFromReviewMark(snap.raw_data?.regular_from_review);
   await ensureTodayRevistaSnapshot({
     supermarketProductId: spId,
-    prices: inferred
-      ? { price: snap.price, promoPrice: null, promoText: snap.promotion_1 }
-      : {
-          price: snap.list_price ?? snap.price,
-          promoPrice: snap.offer_price_1,
-          promoText: snap.promotion_1,
-        },
+    prices: storedFlyerPrices({ ...snap, price: snap.price }),
     siteProductName: snap.site_product_name,
     tierUsed: 'ai',
     rawSource: 'revista-carry-forward',

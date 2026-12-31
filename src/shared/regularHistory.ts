@@ -33,6 +33,8 @@ export function regularKey(productId: string, supermarketId: string): string {
  *
  * `alsoMapping` counts a paused mapping too: the flyer review previews an
  * approval, which reactivates the product's flyer mapping before it looks.
+ * `excludeSnapshotIds` leaves out rows that cannot prove their own regular:
+ * the flyer row being rewritten in place.
  */
 export async function loadLastKnownRegulars(
   keys: RegularKey[],
@@ -40,8 +42,10 @@ export async function loadLastKnownRegulars(
     before?: Date;
     days?: number;
     alsoMapping?: (m: { product_id: string; external_id: string | null }) => boolean;
+    excludeSnapshotIds?: number[];
   } = {},
 ): Promise<Map<string, KnownRegular | null>> {
+  const excluded = new Set(opts.excludeSnapshotIds ?? []);
   const before = opts.before ?? new Date();
   const days = opts.days ?? REGULAR_LOOKBACK_DAYS;
   const since = new Date(before.getTime() - days * 24 * 60 * 60 * 1000);
@@ -88,7 +92,7 @@ export async function loadLastKnownRegulars(
     );
     for (const row of rows) {
       const key = keyByMapping.get(row.supermarket_product_id);
-      if (!key) continue;
+      if (!key || excluded.has(Number(row.id))) continue;
       const list = rowsByKey.get(key) ?? [];
       list.push(row);
       rowsByKey.set(key, list);
@@ -105,7 +109,12 @@ export async function loadLastKnownRegular(args: {
   supermarketId: string;
   before?: Date;
   days?: number;
+  excludeSnapshotIds?: number[];
 }): Promise<KnownRegular | null> {
-  const found = await loadLastKnownRegulars([args], { before: args.before, days: args.days });
+  const found = await loadLastKnownRegulars([args], {
+    before: args.before,
+    days: args.days,
+    excludeSnapshotIds: args.excludeSnapshotIds,
+  });
   return found.get(regularKey(args.productId, args.supermarketId)) ?? null;
 }

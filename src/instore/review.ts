@@ -13,6 +13,8 @@
 
 import { db } from '../shared/db.js';
 import { logger } from '../shared/logger.js';
+import { captureError } from '../shared/sentry.js';
+import { refreshSameDayFlyerRegulars } from '../revistas/flyerRefresh.js';
 import {
   InStoreError,
   materializeInStoreEntries,
@@ -354,6 +356,21 @@ export async function approveVisit(
     .update({ review_status: 'approved', reviewed_at: nowIso, reviewed_by: input.reviewedBy })
     .eq('id', visitId);
   if (visitUpd.error) throw visitUpd.error;
+
+  // Today's flyer rows of these products take their regular from this visit
+  // (decision 3: the store visit of the day first, also when the flyer was
+  // approved earlier). The visit is already published, so a failure here only
+  // leaves those rows with the regular they had; the regular backfill
+  // (scripts/backfill-regular-history.ts) decides them again.
+  try {
+    await refreshSameDayFlyerRegulars({
+      supermarketId: visit.supermarket_id,
+      productIds: [...productIdByEan.values()],
+    });
+  } catch (err) {
+    logger.error({ err, visitId }, "instore: refreshing the day's flyer regulars failed");
+    captureError(err, { phase: 'instore-flyer-refresh', visitId });
+  }
 
   logger.info(result, 'instore: visit reviewed & approved');
   return result;

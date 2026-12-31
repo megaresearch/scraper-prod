@@ -25,16 +25,23 @@ import type { TaxonomyEntry } from '../shared/taxonomy.js';
 import { normalizeProductLabels } from '../shared/productLabels.js';
 import { ensureMasterProductForEan } from '../instore/resolve.js';
 import { deleteMagazineImages } from './storage.js';
+import { pauseColumns, RESUME_COLUMNS } from '../shared/pauseReason.js';
+import { flyerRegularWindow } from '../shared/regularPolicy.js';
+import { loadChainName } from './flyerRefresh.js';
 import {
   buenosAiresDate,
   choiceFromReviewMark,
+  clientPriceColumns,
   decideTodayWrite,
+  flyerPromotionText,
+  flyerPromotions,
   flyerRegularNeedsHistory,
   mapSnapshotPrices,
   parseRegularChoice,
   regularChoiceProblem,
   resolveFlyerRegular,
   snapshotPricesFromOverride,
+  storedFlyerPrices,
   type ApprovedOverride,
   type FlyerRegularOutcome,
   type MappedSnapshotColumns,
@@ -197,7 +204,7 @@ export async function ensureSupermarketProduct(
     if (existing.data.is_active === false) {
       const { error } = await db
         .from('supermarket_products')
-        .update({ is_active: true, metadata: { source: 'revista', magazine_id: magazineId } })
+        .update({ ...RESUME_COLUMNS, metadata: { source: 'revista', magazine_id: magazineId } })
         .eq('id', existing.data.id);
       if (error) throw error;
     }
@@ -233,30 +240,47 @@ export interface EnsureTodaySnapshotArgs {
   regularChoice?: RegularChoice | null;
 }
 
-/**
- * Decision 3: a flyer's single price is an offer. Its regular is the last one
- * known for the product in the chain (30 days), or empty when there is none,
- * unless the operator decided it in the review. The rule is
- * {@link resolveFlyerRegular}; this only loads the history it needs.
- */
-async function applyFlyerRegular(
+/** The chain and product of a mapping, and the chain's name for Promoción_1 ("Folleto Makro"). */
+async function loadFlyerMapping(
   supermarketProductId: string,
-  mapped: MappedSnapshotColumns,
-  choice: RegularChoice | null,
-): Promise<FlyerRegularOutcome> {
-  if (!flyerRegularNeedsHistory(mapped, choice)) {
-    return resolveFlyerRegular({ mapped, history: null, choice });
-  }
+): Promise<{ productId: string; supermarketId: string; chainName: string | null } | null> {
   const sp = await db
     .from('supermarket_products')
     .select('product_id, supermarket_id')
     .eq('id', supermarketProductId)
     .maybeSingle();
   if (sp.error) throw sp.error;
-  const history = sp.data
+  if (!sp.data) return null;
+  const supermarketId = sp.data.supermarket_id as string;
+  return {
+    productId: sp.data.product_id as string,
+    supermarketId,
+    chainName: await loadChainName(supermarketId),
+  };
+}
+
+/**
+ * Decision 3: a flyer's single price is an offer. Its regular is the one
+ * known for the product in the chain on that day (store visit or web) or the
+ * last of 30 days, or empty when there is none, unless the operator decided
+ * it in the review. The rule is {@link resolveFlyerRegular}; this only loads
+ * the history it needs.
+ */
+async function applyFlyerRegular(
+  mapping: { productId: string; supermarketId: string } | null,
+  mapped: MappedSnapshotColumns,
+  choice: RegularChoice | null,
+  rewrittenId: number | null,
+): Promise<FlyerRegularOutcome> {
+  if (!flyerRegularNeedsHistory(mapped, choice)) {
+    return resolveFlyerRegular({ mapped, history: null, choice });
+  }
+  const history = mapping
     ? await loadLastKnownRegular({
-        productId: sp.data.product_id as string,
-        supermarketId: sp.data.supermarket_id as string,
+        productId: mapping.productId,
+        supermarketId: mapping.supermarketId,
+        ...flyerRegularWindow(new Date()),
+        excludeSnapshotIds: rewrittenId != null ? [rewrittenId] : [],
       })
     : null;
   return resolveFlyerRegular({ mapped, history, choice });
@@ -276,7 +300,7 @@ export async function ensureTodayRevistaSnapshot(
   args: EnsureTodaySnapshotArgs,
 ): Promise<number> {
   const mapped = mapSnapshotPrices(args.prices);
-  const regular = await applyFlyerRegular(args.supermarketProductId, mapped, args.regularChoice ?? null);
+  const mapping = await loadFlyerMapping(args.supermarketProductId);
   const today = buenosAiresDate();
   const tierUsed = args.tierUsed ?? 'ai';
   const rawSource = args.rawSource ?? 'revista';
@@ -303,6 +327,19 @@ export async function ensureTodayRevistaSnapshot(
   }
 
   const action = decideTodayWrite(todayId);
+  // The row rewritten in place does not prove its own regular (a price the
+  // operator had confirmed as the regular would otherwise keep itself).
+  const regular = await applyFlyerRegular(mapping, mapped, args.regularChoice ?? null, todayId);
+  const promotion1 = flyerPromotionText({
+    text: mapped.promotion_1,
+    chainName: mapping?.chainName ?? null,
+    ...clientPriceColumns({
+      price: mapped.price,
+      list_price: regular.listPrice,
+      offer_price_1: regular.offerPrice1,
+      regular_missing: regular.marks.regular_missing === true,
+    }),
+  });
   const rawData: Record<string, unknown> = { source: rawSource, ...regular.marks };
   if (args.fromSnapshotId != null) rawData.from_snapshot_id = args.fromSnapshotId;
 
@@ -315,8 +352,8 @@ export async function ensureTodayRevistaSnapshot(
     currency: 'ARS',
     tier_used: tierUsed,
     status: 'ok',
-    promotions: mapped.promotions,
-    promotion_1: mapped.promotion_1,
+    promotions: flyerPromotions(promotion1),
+    promotion_1: promotion1,
     offer_price_1: regular.offerPrice1,
     raw_data: rawData,
     site_product_name: args.siteProductName,
@@ -876,8 +913,9 @@ async function undoApprovalEffects(item: ReviewItemRow): Promise<boolean> {
     deleted = true;
   }
 
-  // Pause the mapping so carry-forward skips it and client_base hides it,
-  // unless another approved revista item still points at it.
+  // Pause the mapping so carry-forward skips it and the client views drop its
+  // rows (as mapeo_incorrecto: the approval was a mistake), unless another
+  // approved revista item still points at it.
   if (spId) {
     const { count } = await db
       .from('revista_review_items')
@@ -886,7 +924,7 @@ async function undoApprovalEffects(item: ReviewItemRow): Promise<boolean> {
       .eq('status', 'approved')
       .neq('id', item.id);
     if ((count ?? 0) === 0) {
-      await db.from('supermarket_products').update({ is_active: false, keep_history: false }).eq('id', spId);
+      await db.from('supermarket_products').update(pauseColumns('mapeo_incorrecto')).eq('id', spId);
     }
   }
 
@@ -1076,21 +1114,49 @@ async function mappingsWithKeptHistory(spIds: string[]): Promise<Set<string>> {
 
 /**
  * Hide the history of already paused mappings left without any switched-on
- * magazine. Only clears the flag: a mapping paused by hand stays hidden.
+ * magazine: their rows came from magazines the operator took out, so they go
+ * out as mapeo_incorrecto. A mapping already paused with a reason that takes
+ * its rows away keeps that reason. Never resumes a mapping.
  */
 async function hideHistoryWithoutMagazine(pausedSpIds: string[]): Promise<void> {
   const kept = await mappingsWithKeptHistory(pausedSpIds);
-  const hide = pausedSpIds.filter((id) => !kept.has(id));
-  if (hide.length === 0) return;
-  const { error } = await db.from('supermarket_products').update({ keep_history: false }).in('id', hide);
-  if (error) throw error;
+  const candidates = pausedSpIds.filter((id) => !kept.has(id));
+  const relabel: string[] = [];
+  const hideOnly: string[] = [];
+  for (let i = 0; i < candidates.length; i += KEEP_HISTORY_CHUNK) {
+    const { data, error } = await db
+      .from('supermarket_products')
+      .select('id, pause_reason')
+      .in('id', candidates.slice(i, i + KEEP_HISTORY_CHUNK))
+      .eq('is_active', false);
+    if (error) throw error;
+    for (const r of data ?? []) {
+      const keepsRows = r.pause_reason === null || r.pause_reason === undefined || r.pause_reason === 'operativa';
+      (keepsRows ? relabel : hideOnly).push(r.id as string);
+    }
+  }
+  const writes: Array<[string[], Record<string, unknown>]> = [
+    [relabel, { ...pauseColumns('mapeo_incorrecto') }],
+    [hideOnly, { keep_history: false }],
+  ];
+  for (const [ids, columns] of writes) {
+    for (let i = 0; i < ids.length; i += KEEP_HISTORY_CHUNK) {
+      const { error } = await db
+        .from('supermarket_products')
+        .update(columns)
+        .in('id', ids.slice(i, i + KEEP_HISTORY_CHUNK))
+        .eq('is_active', false);
+      if (error) throw error;
+    }
+  }
 }
 
 /**
  * Pause the given revista mappings unless they still have an approved review
  * item on a CURRENT (non-superseded) magazine of `supermarketId`. A mapping
- * whose flyer ended keeps its past rows in the client views; one whose
- * magazines were all switched off is hidden with its history.
+ * whose flyer ended keeps its past rows in the client views (operativa); one
+ * whose magazines were all switched off is hidden with its history
+ * (mapeo_incorrecto).
  * Returns how many mappings were paused. Shared by supersede + reconcile.
  */
 export async function pauseRevistaMappingsNotOnCurrent(
@@ -1132,7 +1198,11 @@ export async function pauseRevistaMappingsNotOnCurrent(
     if (ids.length === 0) continue;
     const { error } = await db
       .from('supermarket_products')
-      .update({ is_active: false, keep_history: keepHistory })
+      .update(
+        keepHistory
+          ? { ...pauseColumns('operativa'), keep_history: true }
+          : pauseColumns('mapeo_incorrecto'),
+      )
       .in('id', ids)
       .eq('is_active', true);
     if (error) throw error;
@@ -1286,21 +1356,13 @@ async function reEmitTodayFromLatest(spId: string): Promise<boolean> {
 
   // A regular taken from history was not on the page: re-emit the page's
   // single price, so the regular is looked up again instead of being carried
-  // forward as if the flyer had shown it.
-  const inferred =
-    snap.raw_data?.regular_from_history != null || snap.raw_data?.regular_missing === true;
-  // The operator's choice rides along, or the re-emit would apply decision 3
-  // to a price he confirmed as the regular.
+  // forward as if the flyer had shown it (storedFlyerPrices). The operator's
+  // choice rides along, or the re-emit would apply decision 3 to a price he
+  // confirmed as the regular.
   const regularChoice = choiceFromReviewMark(snap.raw_data?.regular_from_review);
   await ensureTodayRevistaSnapshot({
     supermarketProductId: spId,
-    prices: inferred
-      ? { price: snap.price, promoPrice: null, promoText: snap.promotion_1 }
-      : {
-          price: snap.list_price ?? snap.price,
-          promoPrice: snap.offer_price_1,
-          promoText: snap.promotion_1,
-        },
+    prices: storedFlyerPrices({ ...snap, price: snap.price }),
     siteProductName: snap.site_product_name,
     tierUsed: 'ai',
     rawSource: 'revista-carry-forward',
@@ -1372,7 +1434,7 @@ export async function reactivateMagazine(magazineId: string): Promise<MagazineTo
     // Re-activate the mapping (client_base needs is_active=true).
     const act = await db
       .from('supermarket_products')
-      .update({ is_active: true })
+      .update({ ...RESUME_COLUMNS })
       .eq('id', spId)
       .eq('is_active', false);
     if (act.error) throw act.error;

@@ -128,3 +128,57 @@ export function idxVsCompetencia(
   if (ayudinPrice === undefined || ayudinPrice <= 0) return '';
   return pct(price / ayudinPrice - 1);
 }
+
+// -----------------------------------------------------------------------------
+// IDX_VS_COMPETENCIA by source (decision 7 of plan 3, client_pricing)
+// -----------------------------------------------------------------------------
+
+/**
+ * Source order for the Ayudín price when the competitor's own source has none
+ * that day: in-store, then web, then flyer.
+ */
+export const IDX_SOURCE_FALLBACK = ['Local', 'Web', 'Folleto'] as const;
+
+function refKeyBySource(code: string, cadena: unknown, fecha: unknown, fuente: unknown): string {
+  return `${refKey(code, cadena, fecha)}|${String(fuente ?? '')}`;
+}
+
+/**
+ * Like {@link buildAyudinPriceRef}, keyed also by `Fuente`: since a product can
+ * have a web, a flyer and an in-store row the same day (one row per source), a
+ * competitor is compared with the Ayudín row of its own source.
+ */
+export function buildAyudinPriceRefBySource(rows: Array<Record<string, unknown>>): Map<string, number> {
+  const ref = new Map<string, number>();
+  for (const row of rows) {
+    const code = nuevaCategorizacionFor(String(row['EAN'] ?? ''));
+    if (!code || !code.endsWith('A') || code.endsWith('A1')) continue;
+    const price = toNumber(row['Precio_Regular']);
+    if (price === null || price <= 0) continue;
+    const key = refKeyBySource(code, row['Cadena'], row['Fecha_Relevamiento'], row['Fuente']);
+    if (!ref.has(key)) ref.set(key, price);
+  }
+  return ref;
+}
+
+/**
+ * IDX_VS_COMPETENCIA of a competitor row against a {@link buildAyudinPriceRefBySource}
+ * reference: the Ayudín price of the same chain, date and source; failing that,
+ * of the first source in {@link IDX_SOURCE_FALLBACK} that has one.
+ */
+export function idxVsCompetenciaBySource(
+  row: Record<string, unknown>,
+  ref: Map<string, number>,
+): string {
+  const code = nuevaCategorizacionFor(String(row['EAN'] ?? ''));
+  if (!code.endsWith('A1')) return '';
+  const price = toNumber(row['Precio_Regular']);
+  if (price === null || price <= 0) return '';
+  const ayudinCode = code.slice(0, -1);
+  const own = String(row['Fuente'] ?? '');
+  for (const fuente of [own, ...IDX_SOURCE_FALLBACK.filter((f) => f !== own)]) {
+    const ayudinPrice = ref.get(refKeyBySource(ayudinCode, row['Cadena'], row['Fecha_Relevamiento'], fuente));
+    if (ayudinPrice !== undefined && ayudinPrice > 0) return pct(price / ayudinPrice - 1);
+  }
+  return '';
+}

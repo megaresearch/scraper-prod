@@ -1166,6 +1166,7 @@ inStoreRouter.post('/review/visits/:id/approve', async (req: Request, res: Respo
         approved: result.approved,
         rejected: result.rejected,
         snapshots: result.snapshots,
+        paused_skipped: result.pausedSkipped,
       }),
     );
   } catch (err) {

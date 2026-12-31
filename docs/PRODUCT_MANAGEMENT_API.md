@@ -42,13 +42,27 @@ returned by `GET /v1/supermarkets/:id/products`, `GET /v1/products/:id/compare`,
 ## `PATCH /v1/supermarket-products/:id` — pause / resume
 
 The primary "stop scraping this" action. Reversible; price history is kept. A paused
-mapping is skipped by the daily run until resumed.
+mapping is skipped by the daily run until resumed, and an in-store visit approval
+publishes nothing for it.
+
+`pause_reason` (migration 051) says what happens to the rows the client already
+received:
+
+| `pause_reason` | When | The client's rows |
+| --- | --- | --- |
+| `operativa` (default) | the flyer ended, the chain stopped carrying it, the client asked to stop | stay |
+| `fuera_de_catalogo` | the product is not in the client's listing | go out with `fl_borrado = 1` |
+| `mapeo_incorrecto` | the page was another product | go out with `fl_borrado = 1` |
 
 **Request:**
 ```
-PATCH /v1/supermarket-products/6f1c...  →  { "is_active": false }
+PATCH /v1/supermarket-products/6f1c...  →  { "is_active": false, "pause_reason": "operativa" }
 X-API-Key: <key>
 ```
+
+- Without `pause_reason`, a pause is `operativa`; an already paused mapping keeps its reason.
+- `{ "pause_reason": "..." }` alone changes the reason of a paused mapping (409 `mapping_active` on an active one).
+- `pause_reason` together with `is_active: true` is a 400: resuming clears it.
 
 **Response:**
 ```json
@@ -58,19 +72,24 @@ X-API-Key: <key>
     "supermarket_id": "carrefour",
     "product_id": "a12b...",
     "external_url": "https://www.carrefour.com.ar/....../p",
-    "is_active": false
+    "is_active": false,
+    "pause_reason": "operativa"
   },
   "meta": { "ts": "2026-07-01T..." }
 }
 ```
 
-Resume by sending `{ "is_active": true }`.
+Resume by sending `{ "is_active": true }` (the response then has `pause_reason: null`).
 
 ## `DELETE /v1/supermarket-products/:id` — hard remove (one chain)
 
 For genuine mistakes (wrong URL, junk row). Deletes this **one** mapping and its
 price history. The master product and other chains are untouched. Prefer **pause**
 unless the operator is sure.
+
+Once the client holds rows of the mapping, it answers **409 `published_history`**
+(details: `served_rows`): deleting would take those rows away without a reason.
+Pause it with `pause_reason: "mapeo_incorrecto"` instead, which sends them as deleted.
 
 **Response:**
 ```json
@@ -95,7 +114,8 @@ The per-supermarket product list gains a `status` filter and an `is_active` fiel
 - `?status=paused` — the "resume list".
 - `?status=all` — everything.
 
-Each row now includes `is_active`, so you can render a toggle inline:
+Each row now includes `is_active` and `pause_reason` (null while active), so you can
+render a toggle inline:
 
 ```json
 {
@@ -105,6 +125,7 @@ Each row now includes `is_active`, so you can render a toggle inline:
       "external_id": "12345",
       "external_url": "https://www.carrefour.com.ar/....../p",
       "is_active": true,
+      "pause_reason": null,
       "product": { "id": "a12b...", "name": "Lavandina ...", "ean": "779..." },
       "latest_snapshot": { "price": 1990, "in_stock": true, "scraped_at": "..." }
     }

@@ -699,6 +699,31 @@ show.
   `raw_data.regular_missing` and the client sees an empty Precio_Regular with
   the price in Precio_c_Oferta_1. "N unidades" texts (Vital, Rosental) are
   already unit prices with a minimum quantity: nothing is divided.
+- **The day's regular comes first** (F5.1 of plan 3). The 30 days run up to
+  the end of the flyer's day in Buenos Aires, so a regular of that same day
+  (an in-store visit or a web scrape) wins over older ones, even when it was
+  approved after the flyer (`flyerRegularWindow`, `pickFlyerRegular` in
+  `src/shared/regularPolicy.ts`). Flyers are usually approved before the
+  visit of the same day, so approving an in-store visit re-reads the regular
+  of that day's single-price flyer rows of the visited products
+  (`refreshSameDayFlyerRegulars`, `src/revistas/flyerRefresh.ts`); a web
+  scrape does not, and no chain has both today. A flyer price that is not
+  below the day's regular goes out as scraped, as with any other history.
+  `scripts/backfill-regular-history.ts` applies the same rule to past rows.
+- **"Folleto" plus the chain in Promocion_1** (F5.2 of plan 3). A flyer offer
+  printed without a text (a crossed-out price, or a single price that goes
+  out as an offer) gets `promotion_1 = "Folleto Makro"` (the chain's
+  `supermarkets.name`), as Maxi Carrefour's own "Folleto Maxi" badge does on
+  its site. A text read or typed always wins, and the label goes away when
+  the row ends up with no offer (`flyerPromotionText` in
+  `src/revistas/pricing.ts`). Past rows: `scripts/backfill-flyer-promo-text.ts`,
+  run after the regular backfill.
+- **Rosental prints no previous price.** Its flyers show one price per
+  product; the vision reading keeps a printed regular in `price` and the
+  offer in `promo_price`, and almost no approved item ever carried a
+  regular above the offer. With no web or in-store source at the chain,
+  decision 3 finds no history, so its rows go out with an empty
+  Precio_Regular.
 - **The reviewer sees and settles the regular before approving.** Each item
   shows what the client will get (`client_prices`, §4) and the reviewer can
   overrule the rule, on approve, on an approved item or when adding a

@@ -4,6 +4,8 @@
       "supermarket_product_id": "1c1f3a37-5ae3-46e3-9537-1830e7e803e7",
       "external_id": "51090",
       "external_url": "https://www.carrefour.com.ar/lavandina-ayudin-original-1-l/p",
+      "is_active": true,
+      "pause_reason": null,
       "product": {
         "id": "9ff24483-fbc8-49e7-a35e-cc11e26a6cb0",
         "name": "Lavandina Ayudín original 1 L",
@@ -29,6 +31,8 @@
       "supermarket_product_id": "2d3a4f50-bcde-4f12-a000-988877665544",
       "external_id": "62114",
       "external_url": "https://www.carrefour.com.ar/coca-cola-original-2-25-l/p",
+      "is_active": true,
+      "pause_reason": null,
       "product": {
         "id": "11d2cabb-0e87-49ad-bf86-c0c87a8b2a91",
         "name": "Coca Cola Original 2.25 L",
@@ -52,6 +56,8 @@
       "supermarket_product_id": "3e4b5c61-cdef-4567-bbbb-aabbccddeeff",
       "external_id": "78922",
       "external_url": "https://www.carrefour.com.ar/yerba-mate-taragui-tradicional-1kg/p",
+      "is_active": true,
+      "pause_reason": null,
       "product": {
         "id": "7c8d6fb0-3e02-4d2a-9faa-c0d4e0aa18a1",
         "name": "Yerba Mate Taragüi Tradicional 1Kg",

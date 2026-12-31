@@ -3,6 +3,7 @@
  * slot rule (src/adapters/promoOrder.ts). Pure, for the backfill's report.
  */
 import { isInstallmentsPromo, isLoyaltyPromo, isPaymentPromo } from '../../src/adapters/promoOrder.js';
+import { DIRECT_MARKDOWN_TEXT } from '../../src/worker/promotions.js';
 import type { Promotion } from '../../src/adapters/types.js';
 
 export type PromoCols = {
@@ -14,6 +15,10 @@ export type PromoCols = {
 };
 
 export type PromoChangeKind =
+  /** A struck price with no product deal: Promoción_1 gets "Rebaja directa" at the selling price (F5.6). */
+  | 'direct_markdown'
+  /** A promotion priced at or above the regular leaves its slot: not an offer (F5.8). */
+  | 'offer_not_below_regular'
   /** A card in Promoción_1, no product deal: Promoción_1 empties, the card goes to Promoción_2. */
   | 'card_p1_to_p2'
   /** A loyalty deal ("Mi Crf") leaves Promoción_1 and its price, and goes to Promoción_2. */
@@ -42,7 +47,25 @@ type SlotKind = 'card' | 'loyalty' | 'primary';
 const near = (a: number | null, b: number | null): boolean =>
   a === null || b === null ? a === b : Math.abs(a - b) < 0.005;
 
-export function classifyPromoChange(before: PromoCols, after: PromoCols, promotions: readonly Promotion[]): PromoChangeKind {
+export interface PromoChangeContext {
+  /** The regular the client sees (struck price or price); null or absent when unknown. */
+  regular?: number | null;
+}
+
+export function classifyPromoChange(
+  before: PromoCols,
+  after: PromoCols,
+  promotions: readonly Promotion[],
+  ctx: PromoChangeContext = {},
+): PromoChangeKind {
+  if (after.promotion_1 === DIRECT_MARKDOWN_TEXT && before.promotion_1 !== DIRECT_MARKDOWN_TEXT) return 'direct_markdown';
+  if (ctx.regular != null && ctx.regular > 0) {
+    const notBelow = (offer: number | null): boolean => offer !== null && offer >= (ctx.regular as number) - 0.005;
+    const installments2 = before.promotion_2 !== null && isInstallmentsPromo({ description: before.promotion_2 });
+    const left1 = notBelow(before.offer_price_1) && after.promotion_1 !== before.promotion_1;
+    const left2 = !installments2 && notBelow(before.offer_price_2) && after.promotion_2 !== before.promotion_2;
+    if (left1 || left2) return 'offer_not_below_regular';
+  }
   const byText = new Map(promotions.map((p) => [p.description, p]));
   const kindOf = (text: string | null): SlotKind | null => {
     if (text === null) return null;

@@ -4,8 +4,11 @@ import {
   decideFlyerRegular,
   decideManualRegular,
   decideWebRegular,
+  endOfBuenosAiresDay,
+  flyerRegularWindow,
   isOfferBadge,
   isWebSource,
+  pickFlyerRegular,
   pickLastRegular,
   provenRegular,
   storedOfferBadge,
@@ -99,6 +102,44 @@ describe('pickLastRegular', () => {
         before,
       ),
     ).toBeNull();
+  });
+});
+
+describe('pickFlyerRegular (the day of the flyer first, F5.1)', () => {
+  // A flyer approved at 10:20 in Buenos Aires; the store visit came at 14:50.
+  const flyerAt = new Date('2026-08-24T13:20:00Z');
+  const lastWeek = row({ id: 1, scraped_at: '2026-08-18T17:50:00Z', price: 3254, raw_data: { source: 'instore' } });
+  const sameDayLater = row({ id: 2, scraped_at: '2026-08-24T17:50:00Z', price: 3350, raw_data: { source: 'instore' } });
+
+  it('takes the store visit of the same day, also when it came after the flyer', () => {
+    expect(pickFlyerRegular([lastWeek, sameDayLater], flyerAt)).toEqual({
+      regular: 3350,
+      snapshotId: 2,
+      scrapedAt: '2026-08-24T17:50:00Z',
+    });
+  });
+
+  it('without one that day, the last of the 30 days before', () => {
+    expect(pickFlyerRegular([lastWeek], flyerAt)?.snapshotId).toBe(1);
+  });
+
+  it('not the next day: 21:30 in Buenos Aires is still the 24th, 03:30 UTC of the 25th is not', () => {
+    const lateThatDay = row({ id: 3, scraped_at: '2026-08-25T00:30:00Z', price: 3400 });
+    const nextDay = row({ id: 4, scraped_at: '2026-08-25T03:30:00Z', price: 3500 });
+    expect(pickFlyerRegular([lastWeek, lateThatDay, nextDay], flyerAt)?.snapshotId).toBe(3);
+  });
+
+  it('the 30 days count back from the flyer, not from the end of its day', () => {
+    const old = row({ id: 5, scraped_at: '2026-07-25T13:00:00Z', price: 3000 });
+    expect(pickFlyerRegular([old], flyerAt)).toBeNull();
+    expect(pickFlyerRegular([old], new Date('2026-08-24T12:59:00Z'))?.snapshotId).toBe(5);
+  });
+
+  it('the window ends with the Buenos Aires day', () => {
+    expect(endOfBuenosAiresDay(flyerAt).toISOString()).toBe('2026-08-25T03:00:00.000Z');
+    expect(endOfBuenosAiresDay(new Date('2026-08-25T02:59:00Z')).toISOString()).toBe('2026-08-25T03:00:00.000Z');
+    const w = flyerRegularWindow(flyerAt);
+    expect(w.before.getTime() - w.days * 86_400_000).toBe(flyerAt.getTime() - 30 * 86_400_000);
   });
 });
 

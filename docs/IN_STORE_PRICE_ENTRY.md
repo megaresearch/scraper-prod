@@ -140,9 +140,11 @@ back to scanner**, minimal taps.
    | **Observaciones** | short text | no | `note` |
 
    Keep the default path fast: **Precio Regular** is the only required field; the
-   other three are optional (a wholesale price equal to the regular is not
-   published as an offer; the wholesale price + min-units usually travel
-   together). `POST /v1/in-store/entries` with `{ visit_id, ean, price,
+   other three are optional (a wholesale price that is not below the regular
+   is not published as an offer: equal is no discount, and one above is most
+   likely a typing error, kept in the entry for the review and in the
+   snapshot's `raw_data.wholesale_not_below_regular`; the wholesale price +
+   min-units usually travel together). `POST /v1/in-store/entries` with `{ visit_id, ean, price,
    wholesale_price?, wholesale_min_units?, note? }`.
 5. **"Sin precio / hay stock" button.** When the worker sees the product on the
    shelf but can't read its price, they tap this instead of typing a fake $1/$0.
@@ -489,8 +491,18 @@ Flow:
    }
    ```
    Approving materializes each entry into the client base (a run-less snapshot);
-   rejecting discards it. Response: `{ visit_id, approved, rejected, snapshots }`.
+   rejecting discards it. Response: `{ visit_id, approved, rejected, snapshots,
+   paused_skipped }`. An entry whose product is paused at the chain (its in-store
+   mapping has `is_active=false`) publishes nothing: it is rejected with the note
+   "Producto pausado en esta cadena: no se publica" appended, and counted in both
+   `rejected` and `paused_skipped`. Resume the mapping first to publish it.
    The visit then drops out of the pending queue.
+   At chains that also publish flyers (Vital, Makro), approving a visit then
+   re-reads the regular of that day's single-price flyer rows of the visited
+   products: a flyer approved earlier the same day took the chain's previous
+   regular, or none, and the visit's regular is the day's
+   (`src/revistas/flyerRefresh.ts`, see `REVISTA_REVIEW.md` §6). A failure
+   there is logged and reported; the visit stays approved.
 
 Once approved, each price exports **only on its approval day** (a single run-less
 snapshot dated that day). There is no carry-forward, so the price does not re-appear

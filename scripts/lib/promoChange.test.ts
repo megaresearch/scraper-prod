@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { flattenPromotions } from '../../src/worker/promotions.js';
+import { flattenPromotions, withDirectMarkdown } from '../../src/worker/promotions.js';
 import type { Promotion } from '../../src/adapters/types.js';
 import { classifyPromoChange, type PromoCols } from './promoChange.js';
 
@@ -75,6 +75,22 @@ describe('classifyPromoChange', () => {
   it('two product deals push the card out of Promoción_2', () => {
     const before = cols({ promotion_1: markdown.description, promotion_2: card.description, offer_price_1: 750, unit_discount: 0.25 });
     expect(kind(before, [card, markdown, deal])).toBe('secondary_dropped');
+  });
+
+  it('a struck price with no product deal gets "Rebaja directa"', () => {
+    const named = (promos: Promotion[], price: number, list: number) =>
+      withDirectMarkdown(flattenPromotions(promos, price, list), price, list);
+    expect(classifyPromoChange(cols({}), named([], 959, 1278.67), [])).toBe('direct_markdown');
+    const withCard = cols({ promotion_2: card.description, offer_price_2: 850 });
+    expect(classifyPromoChange(withCard, named([card], 1000, 1250), [card])).toBe('direct_markdown');
+  });
+
+  it('a promotion priced at the regular leaves its slot', () => {
+    const atPrice: Promotion = { type: 'discount', description: 'Precio especial', offerPrice: 1000 };
+    const before = cols({ promotion_1: atPrice.description, offer_price_1: 1000 });
+    expect(classifyPromoChange(before, flattenPromotions([atPrice], 1000), [atPrice], { regular: 1000 })).toBe(
+      'offer_not_below_regular',
+    );
   });
 
   it('keeps the earlier reasons for rows whose slots do not move', () => {

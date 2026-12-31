@@ -189,6 +189,7 @@ vi.mock('./storage.js', () => ({
 vi.mock('./preview.js', () => ({ previewRevistaChains: async () => ({ chains: [] }) }));
 
 const { approveReviewItem, updateApprovedItem, ItemError } = await import('./approve.js');
+const { refreshSameDayFlyerRegulars } = await import('./flyerRefresh.js');
 const { loadClientPrices } = await import('./regularPreview.js');
 const { revistasRouter } = await import('../api/routes/revistas.js');
 const { errorHandler } = await import('../api/middleware/errorHandler.js');
@@ -245,6 +246,7 @@ function seed(extra: { snapshots?: Row[]; items?: Row[] } = {}): void {
   store.nextId = 1000;
   store.calls = [];
   store.tables = {
+    supermarkets: [{ id: 'vital', name: 'Vital' }],
     revista_magazines: [{ id: 'mag-1', supermarket_id: 'vital', carry_active: true }],
     products: [product('prod-1', EAN), product('prod-2', EAN_2)],
     supermarket_products: [
@@ -387,6 +389,87 @@ describe('approving with the operator choice', () => {
     // And back to the rule.
     await updateApprovedItem('item-1', { regular: null });
     expect(written(first.snapshotId)).toMatchObject({ list_price: 1915, offer_price_1: 1389 });
+  });
+});
+
+describe('Promoción_1 of a flyer offer without a text (F5.2)', () => {
+  it('says "Folleto <chain>" when the row goes out with an offer', async () => {
+    seed({ snapshots: [inStoreRow({ id: 1, scraped_at: '2026-11-15T13:00:00.000Z', price: 1915 })] });
+    const res = await approveReviewItem('item-1', {});
+    expect(written(res.snapshotId)).toMatchObject({
+      list_price: 1915,
+      offer_price_1: 1389,
+      promotion_1: 'Folleto Vital',
+      promotions: [{ type: 'unknown', description: 'Folleto Vital' }],
+    });
+  });
+
+  it('keeps the text the flyer printed, and says nothing without an offer', async () => {
+    seed({
+      snapshots: [inStoreRow({ id: 1, scraped_at: '2026-11-15T13:00:00.000Z', price: 1915 })],
+      items: [item({ extracted: { name: 'Lavandina X 1L', price: 1389, promo_price: null, promo_text: '3 unidades' } })],
+    });
+    const res = await approveReviewItem('item-1', {});
+    expect(written(res.snapshotId).promotion_1).toBe('3 unidades');
+
+    await updateApprovedItem('item-1', { promoText: null, regular: { choice: 'flyer_price' } });
+    expect(written(res.snapshotId)).toMatchObject({ offer_price_1: null, promotion_1: null, promotions: [] });
+  });
+});
+
+describe('the store visit of the day, approved after the flyer (F5.1)', () => {
+  // The flyer is approved at 12:00 in Buenos Aires with last week's regular;
+  // the store visit of that day is approved at 15:00.
+  const flyerAt = '2026-11-20T15:00:00.000Z';
+  const visitAt = new Date('2026-11-20T18:00:00.000Z');
+
+  async function approvedThisMorning(): Promise<number> {
+    seed({ snapshots: [inStoreRow({ id: 1, scraped_at: '2026-11-13T13:00:00.000Z', price: 1915 })] });
+    const res = await approveReviewItem('item-1', {});
+    expect(written(res.snapshotId)).toMatchObject({ list_price: 1915, scraped_at: flyerAt });
+    vi.setSystemTime(visitAt);
+    return res.snapshotId;
+  }
+
+  it('takes the regular of the visit, and keeps the time of the flyer', async () => {
+    const id = await approvedThisMorning();
+    store.tables.price_snapshots!.push(inStoreRow({ id: 2, scraped_at: visitAt.toISOString(), price: 2049 }));
+    const out = await refreshSameDayFlyerRegulars({ supermarketId: 'vital', productIds: ['prod-1'] });
+    expect(out).toEqual({ checked: 1, updated: 1 });
+    expect(written(id)).toMatchObject({
+      price: 1389,
+      list_price: 2049,
+      offer_price_1: 1389,
+      promotion_1: 'Folleto Vital',
+      scraped_at: flyerAt,
+      raw_data: { source: 'revista', regular_from_history: { regular: 2049, snapshot_id: 2 } },
+    });
+  });
+
+  it('a visit not above the flyer price leaves it as the regular, without an offer or label', async () => {
+    const id = await approvedThisMorning();
+    store.tables.price_snapshots!.push(inStoreRow({ id: 2, scraped_at: visitAt.toISOString(), price: 1300 }));
+    await refreshSameDayFlyerRegulars({ supermarketId: 'vital', productIds: ['prod-1'] });
+    expect(written(id)).toMatchObject({ list_price: null, offer_price_1: null, promotion_1: null });
+    expect(written(id).raw_data).toEqual({ source: 'revista' });
+  });
+
+  it('touches nothing of another day, another product or a regular the operator chose', async () => {
+    const id = await approvedThisMorning();
+    const before = structuredClone(written(id));
+    store.tables.price_snapshots!.push(inStoreRow({ id: 2, scraped_at: visitAt.toISOString(), price: 2049 }));
+    expect(await refreshSameDayFlyerRegulars({ supermarketId: 'vital', productIds: ['prod-2'] })).toEqual({ checked: 0, updated: 0 });
+    expect(
+      await refreshSameDayFlyerRegulars({ supermarketId: 'vital', productIds: ['prod-1'], now: new Date('2026-11-21T13:00:00.000Z') }),
+    ).toEqual({ checked: 0, updated: 0 });
+    expect(written(id)).toEqual(before);
+
+    vi.setSystemTime(new Date(flyerAt));
+    await updateApprovedItem('item-1', { regular: { choice: 'flyer_price' } });
+    vi.setSystemTime(visitAt);
+    const chosen = structuredClone(written(id));
+    expect(await refreshSameDayFlyerRegulars({ supermarketId: 'vital', productIds: ['prod-1'] })).toEqual({ checked: 1, updated: 0 });
+    expect(written(id)).toEqual(chosen);
   });
 });
 

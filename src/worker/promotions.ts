@@ -156,25 +156,53 @@ export function discountPctToFraction(
 }
 
 /**
+ * Promoción_1's text for a struck web price with no product deal of its own
+ * (F5.6 of the December 2026 report): the site lowered the price without a
+ * named promotion, and the client got an offer price with an empty text.
+ */
+export const DIRECT_MARKDOWN_TEXT = 'Rebaja directa';
+
+/**
+ * Name a bare markdown: with a struck price above the selling price and
+ * Promoción_1 empty, Promoción_1 gets {@link DIRECT_MARKDOWN_TEXT} and
+ * Precio_c_Oferta_1 the selling price (what client_base already showed). A
+ * card or loyalty deal in Promoción_2 stays there. Without a struck price
+ * nothing changes: no text is invented. Only for rows read off a chain's site;
+ * flyers, store visits and prices typed by hand have their own writers.
+ */
+export function withDirectMarkdown(
+  flat: FlatPromotions,
+  sellingPrice: number,
+  listPrice: number | null | undefined,
+): FlatPromotions {
+  if (flat.promotion_1 !== null) return flat;
+  if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) return flat;
+  if (listPrice == null || !Number.isFinite(listPrice) || listPrice <= sellingPrice + 0.005) return flat;
+  return { ...flat, promotion_1: DIRECT_MARKDOWN_TEXT, offer_price_1: round2(sellingPrice) };
+}
+
+/** What the row knows about its regular besides the struck price. */
+export interface FlattenOptions {
+  /**
+   * The row goes out with an empty regular (raw_data.regular_missing, decision
+   * 3): the price is the offer and there is no regular to compare it with, so
+   * an offer at the selling price stays.
+   */
+  regularMissing?: boolean;
+}
+
+/**
  * Flatten the promotions array into the discrete columns the client expects.
  * Each slot gets the price of its own promotion, whatever its kind: a promotion
  * in Promoción_1 or Promoción_2 comes with its Precio_c_Oferta. All outputs are
  * bounded so they always fit their DB columns.
  */
 export function flattenPromotions(
-  promotions: Promotion[] | undefined,
+  promotions: readonly Promotion[] | undefined,
   regularPrice: number,
   listPrice?: number | null,
+  options: FlattenOptions = {},
 ): FlatPromotions {
-  // Primaries (product deals) first; a card or loyalty deal only in slot 2,
-  // and only when there is no second primary. With only secondaries, slot 1
-  // stays empty (see clientPromoSlots).
-  // Installments with interest are not a benefit: they go in no slot.
-  const promos = (promotions ?? []).filter(
-    (p) => !(onlyInstallments(p) && installmentsInterestFree(p.description, regularPrice) === false),
-  );
-  const { promo1: p1, promo2: p2 } = clientPromoSlots(promos);
-
   // `regularPrice` is the selling price. With a struck price above it, the
   // site's own badge ("- 35%") usually describes that markdown, so a computed
   // offer never goes below the selling price: applying the % again to the
@@ -233,6 +261,25 @@ export function flattenPromotions(
     }
     return null;
   };
+
+  // Primaries (product deals) first; a card or loyalty deal only in slot 2,
+  // and only when there is no second primary. With only secondaries, slot 1
+  // stays empty (see clientPromoSlots).
+  // Installments with interest are not a benefit: they go in no slot. Nor
+  // does a promotion whose price is not below the regular (the struck price,
+  // or the selling price without one): an offer that is not below the
+  // regular is not an offer (F5.8). Interest-free installments are the one
+  // exception, priced at the selling price on purpose.
+  const regular = struck ?? regularPrice;
+  const belowRegular = (promo: Promotion): boolean => {
+    if (options.regularMissing || onlyInstallments(promo) || !(regular > 0)) return true;
+    const offer = computeOfferPrice(promo);
+    return offer === null || offer < regular - 0.005;
+  };
+  const promos = (promotions ?? []).filter(
+    (p) => !(onlyInstallments(p) && installmentsInterestFree(p.description, regularPrice) === false) && belowRegular(p),
+  );
+  const { promo1: p1, promo2: p2 } = clientPromoSlots(promos);
 
   // Unit discount = largest shelf discount. Card, account and loyalty deals are excluded.
   let maxDiscountPct: number | null = null;

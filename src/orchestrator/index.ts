@@ -39,6 +39,7 @@ import { createRevistaIngestWorker } from '../revistas/ingestWorker.js';
 import { withTimeout } from '../revistas/pool.js';
 import { revistaConfig } from '../revistas/config.js';
 import { runMonitorSummary } from '../monitor/pass.js';
+import { drainClientPricingDirty, markAllClientPricingDaysDirty } from '../shared/clientPricingStore.js';
 
 initSentry('orchestrator');
 
@@ -52,6 +53,8 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const FINALIZER_INTERVAL_MS = 60 * 1000;
+/** client_pricing drain (plan 3): a day changed reaches the client within about a minute. */
+const CLIENT_PRICING_DRAIN_INTERVAL_MS = 60 * 1000;
 
 /**
  * Enqueue the daily scrape and return the run id so the magazine check can
@@ -224,6 +227,36 @@ async function runMonitorSummaryWithErrorHandling(opts: { force?: boolean } = {}
   }
 }
 
+/**
+ * client_pricing (plan 3): sync the days the triggers of migration 054 marked.
+ * Does nothing until the baseline is loaded; a tick that finds the previous
+ * one still running is skipped inside drainClientPricingDirty.
+ */
+async function drainClientPricingWithErrorHandling(): Promise<void> {
+  try {
+    const result = await drainClientPricingDirty();
+    if (result && (result.bloqueada || Object.values(result.counts).some((n) => n > 0))) {
+      logger.info(
+        { days: result.days.length, counts: result.counts, bloqueada: result.bloqueada },
+        'client_pricing: days synced',
+      );
+    }
+  } catch (err) {
+    logger.error({ err }, 'client_pricing sync failed');
+    captureError(err, { phase: 'client-pricing-sync' });
+  }
+}
+
+async function markClientPricingSweepWithErrorHandling(): Promise<void> {
+  try {
+    const days = await markAllClientPricingDaysDirty();
+    if (days > 0) logger.info({ days }, 'client_pricing: nightly sweep marked every day');
+  } catch (err) {
+    logger.error({ err }, 'client_pricing sweep failed');
+    captureError(err, { phase: 'client-pricing-sweep' });
+  }
+}
+
 async function runFinalizerWithErrorHandling(): Promise<void> {
   try {
     const finalized = await finalizePendingRuns();
@@ -313,6 +346,10 @@ async function main(): Promise<void> {
     logger.fatal({ cron: env.MONITOR_CRON }, 'invalid MONITOR_CRON expression');
     process.exit(1);
   }
+  if (!cron.validate(env.CLIENT_PRICING_SWEEP_CRON)) {
+    logger.fatal({ cron: env.CLIENT_PRICING_SWEEP_CRON }, 'invalid CLIENT_PRICING_SWEEP_CRON expression');
+    process.exit(1);
+  }
   if (env.MAXI_KEEPALIVE_ENABLED && !cron.validate(env.MAXI_KEEPALIVE_CRON)) {
     logger.fatal({ cron: env.MAXI_KEEPALIVE_CRON }, 'invalid MAXI_KEEPALIVE_CRON expression');
     process.exit(1);
@@ -327,6 +364,7 @@ async function main(): Promise<void> {
       promosEnabled: promosConfig.enabled,
       maxiKeepaliveCron: env.MAXI_KEEPALIVE_ENABLED ? env.MAXI_KEEPALIVE_CRON : 'disabled',
       monitorCron: env.MONITOR_ENABLED ? env.MONITOR_CRON : 'disabled',
+      clientPricingSweepCron: env.CLIENT_PRICING_SWEEP_CRON,
       tz: env.TZ,
     },
     'orchestrator: scheduling daily scrape + weekly sweep + weekly promos + maxi keepalive + monitoring control pass',
@@ -389,6 +427,12 @@ async function main(): Promise<void> {
     });
   }
 
+  // 1f. client_pricing (plan 3): every night, mark every day for the drain
+  // below, for what no trigger sees.
+  cron.schedule(env.CLIENT_PRICING_SWEEP_CRON, () => void markClientPricingSweepWithErrorHandling(), {
+    timezone: env.TZ,
+  });
+
   // 2. Finalizer interval — also run once at startup to catch any stuck runs
   // from a previous process that died mid-run.
   void runFinalizerWithErrorHandling();
@@ -403,10 +447,17 @@ async function main(): Promise<void> {
   // doesn't share that heap with Playwright. See src/revistas/ingestWorker.ts.
   const ingestWorker = createRevistaIngestWorker();
 
+  // 2c. client_pricing drain: the days the triggers of migration 054 marked.
+  const clientPricingHandle = setInterval(
+    drainClientPricingWithErrorHandling,
+    CLIENT_PRICING_DRAIN_INTERVAL_MS,
+  );
+
   // 3. Graceful shutdown
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'orchestrator shutting down');
     clearInterval(finalizerHandle);
+    clearInterval(clientPricingHandle);
     // Close the worker first: it lets an ingest in flight finish its current
     // step instead of leaving a magazine row stuck in 'processing'.
     await ingestWorker.close();

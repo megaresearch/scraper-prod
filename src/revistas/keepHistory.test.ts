@@ -1,7 +1,7 @@
 /**
  * Which paused flyer mappings keep their past rows in the client views
- * (supermarket_products.keep_history, migration 050), against an in-memory
- * database. All data is made up.
+ * (supermarket_products.keep_history, migration 050, and pause_reason,
+ * migration 051), against an in-memory database. All data is made up.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,8 +65,8 @@ const approved = (magazine: string, mapping: string): Row => ({
 });
 const mapping = (id: string, over: Row = {}): Row => ({ id, supermarket_id: 'vital', is_active: true, keep_history: false, ...over });
 const flags = (id: string): Row => {
-  const { is_active, keep_history } = store.tables.supermarket_products!.find((m) => m.id === id)!;
-  return { is_active, keep_history };
+  const { is_active, keep_history, pause_reason } = store.tables.supermarket_products!.find((m) => m.id === id)!;
+  return { is_active, keep_history, pause_reason: pause_reason ?? null };
 };
 
 beforeEach(() => {
@@ -84,34 +84,48 @@ beforeEach(() => {
 describe('keep_history of a paused flyer mapping', () => {
   it('a product missing from the new issue is paused and keeps its history', async () => {
     expect(await pauseSupersededSeriesMappings('vital', 'new')).toBe(1);
-    expect(flags('ended')).toEqual({ is_active: false, keep_history: true });
-    expect(flags('renewed')).toEqual({ is_active: true, keep_history: false });
+    expect(flags('ended')).toEqual({ is_active: false, keep_history: true, pause_reason: 'operativa' });
+    expect(flags('renewed')).toEqual({ is_active: true, keep_history: false, pause_reason: null });
   });
 
   it('switching off the only magazine of a product hides its history', async () => {
     store.tables.revista_review_items!.push(approved('new', 'only-new'));
     store.tables.supermarket_products!.push(mapping('only-new'));
     await deactivateMagazine('new');
-    expect(flags('only-new')).toEqual({ is_active: false, keep_history: false });
+    expect(flags('only-new')).toEqual({ is_active: false, keep_history: false, pause_reason: 'mapeo_incorrecto' });
     // Also approved on the earlier flyer, which is still switched on.
-    expect(flags('renewed')).toEqual({ is_active: false, keep_history: true });
+    expect(flags('renewed')).toEqual({ is_active: false, keep_history: true, pause_reason: 'operativa' });
   });
 
   it('switching off an ended magazine hides what it had left visible', async () => {
     await pauseSupersededSeriesMappings('vital', 'new');
     await deactivateMagazine('old');
-    expect(flags('ended')).toEqual({ is_active: false, keep_history: false });
+    expect(flags('ended')).toEqual({ is_active: false, keep_history: false, pause_reason: 'mapeo_incorrecto' });
   });
 
   it('never brings back a mapping paused by hand', async () => {
     store.tables.supermarket_products = [mapping('renewed', { is_active: false })];
     await deactivateMagazine('new');
-    expect(flags('renewed')).toEqual({ is_active: false, keep_history: false });
+    expect(flags('renewed')).toEqual({ is_active: false, keep_history: false, pause_reason: null });
+  });
+
+  it('keeps the reason of a mapping paused by hand as out of the listing', async () => {
+    store.tables.revista_review_items!.push(approved('new', 'only-new'));
+    store.tables.supermarket_products!.push(mapping('only-new', { is_active: false, pause_reason: 'fuera_de_catalogo' }));
+    await deactivateMagazine('new');
+    expect(flags('only-new')).toEqual({ is_active: false, keep_history: false, pause_reason: 'fuera_de_catalogo' });
+  });
+
+  it('relabels a mapping paused by hand as operativa when its only magazine is switched off', async () => {
+    store.tables.revista_review_items!.push(approved('new', 'only-new'));
+    store.tables.supermarket_products!.push(mapping('only-new', { is_active: false, pause_reason: 'operativa' }));
+    await deactivateMagazine('new');
+    expect(flags('only-new')).toEqual({ is_active: false, keep_history: false, pause_reason: 'mapeo_incorrecto' });
   });
 
   it('deleting the magazine hides the history of its products', async () => {
     await pauseSupersededSeriesMappings('vital', 'new');
     await deleteMagazine('old');
-    expect(flags('ended')).toEqual({ is_active: false, keep_history: false });
+    expect(flags('ended')).toEqual({ is_active: false, keep_history: false, pause_reason: 'mapeo_incorrecto' });
   });
 });

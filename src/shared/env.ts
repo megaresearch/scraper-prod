@@ -95,6 +95,11 @@ const EnvSchema = z.object({
   // extraction. It is also the summary's fallback time.
   MONITOR_CRON: z.string().default('0 10 * * *'),
 
+  // client_pricing (plan 3): the orchestrator syncs the days the triggers of
+  // migration 054 mark, every minute. This sweep marks every day once a night,
+  // for what no trigger sees (the reference maps in the code). Evaluated in TZ.
+  CLIENT_PRICING_SWEEP_CRON: z.string().default('0 4 * * *'),
+
   // Observability
   SENTRY_DSN: z.string().optional().default(''),
 

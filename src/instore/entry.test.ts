@@ -20,7 +20,14 @@ describe('buildSnapshotRow and the wholesale price', () => {
     expect(row(1000, 1000)).toMatchObject({ price: 1000, offer_price_1: null, promotion_1: null, promotions: [] });
   });
 
-  it('keeps one above the regular as typed, for the review', () => {
-    expect(row(1000, 1200)).toMatchObject({ price: 1000, offer_price_1: 1200 });
+  it('writes no offer above the regular, and keeps the typed price in raw_data (F5.8)', () => {
+    const r = row(1000, 1200);
+    expect(r).toMatchObject({ price: 1000, offer_price_1: null, promotion_1: null, promotions: [] });
+    expect(r.raw_data).toMatchObject({ wholesale_not_below_regular: 1200, wholesale_min_units: 4 });
+  });
+
+  it('marks nothing when the wholesale price is lower or equal', () => {
+    expect((row(1000, 900).raw_data as Record<string, unknown>).wholesale_not_below_regular).toBeUndefined();
+    expect((row(1000, 1000).raw_data as Record<string, unknown>).wholesale_not_below_regular).toBeUndefined();
   });
 });

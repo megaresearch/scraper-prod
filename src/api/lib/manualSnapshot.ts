@@ -121,7 +121,7 @@ export function manualPricing(args: {
     listPrice,
     promotions,
     marks,
-    flat: flattenPromotions(promotions.map(toPromotion), price, listPrice),
+    flat: flattenPromotions(promotions.map(toPromotion), price, listPrice, { regularMissing: marks.regular_missing === true }),
     regular,
   };
 }

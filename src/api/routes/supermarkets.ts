@@ -111,7 +111,7 @@ supermarketsRouter.get('/:id/products', async (req: Request, res: Response) => {
   let mappingQuery = db
     .from('supermarket_products')
     .select(
-      `id, external_id, external_url, is_active, created_at,
+      `id, external_id, external_url, is_active, pause_reason, created_at,
        ${productJoin}`,
       { count: 'exact' },
     )
@@ -155,6 +155,8 @@ supermarketsRouter.get('/:id/products', async (req: Request, res: Response) => {
         external_id: m.external_id,
         external_url: m.external_url,
         is_active: m.is_active,
+        // Only meaningful while paused (migration 051).
+        pause_reason: m.is_active ? null : (m.pause_reason ?? null),
         product,
         latest_snapshot: snapRes.data ?? null,
       };

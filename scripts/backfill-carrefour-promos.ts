@@ -8,14 +8,16 @@
  * offer columns only, with today's slot rule (src/adapters/promoOrder.ts):
  * product promos first, a card or loyalty ("Mi Crf") promo only in
  * promotion_2, promotion_1 empty when there is no product promo, and a card
- * or loyalty promo never becomes offer_price. Price, stock and raw_data stay
- * as scraped.
+ * or loyalty promo never becomes offer_price, and a struck price with no
+ * product promo is named "Rebaja directa" (withDirectMarkdown, as the worker
+ * writes it). Price, stock and raw_data stay as scraped.
  *
  *   npx tsx --env-file=.env scripts/backfill-carrefour-promos.ts [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
  */
 import { db } from '../src/shared/db.js';
 import { vtexTeaserPromotion } from '../src/adapters/promoOrder.js';
-import { flattenPromotions } from '../src/worker/promotions.js';
+import { flattenPromotions, withDirectMarkdown } from '../src/worker/promotions.js';
+import { isWebSource } from '../src/shared/regularPolicy.js';
 import { openChangeLog } from './lib/changeLog.js';
 
 function argVal(name: string): string | undefined {
@@ -98,7 +100,8 @@ function recompute(row: SnapRow): NewCols | null {
   const promotions = teasers.map((t) => vtexTeaserPromotion(t.name, t.min));
   const base = row.price == null ? 0 : Number(row.price);
   const list = row.list_price == null ? null : Number(row.list_price);
-  const flat = flattenPromotions(promotions, base, list);
+  const scraped = flattenPromotions(promotions, base, list, { regularMissing: row.raw_data?.regular_missing === true });
+  const flat = isWebSource(row.raw_data?.source) ? withDirectMarkdown(scraped, base, list) : scraped;
   return { ...flat, promotions };
 }
 

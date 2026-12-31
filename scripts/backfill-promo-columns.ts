@@ -13,7 +13,14 @@
  *   - a multi-unit deal ("2do al 70%", "3x2") priced per unit, and with a
  *     struck price the lower of the two (decision 1);
  *   - with a struck price, a computed percentage never below the selling
- *     price (the stored double discounts of La Coope and California).
+ *     price (the stored double discounts of La Coope and California);
+ *   - a struck price with no product deal for Promoción_1 is named "Rebaja
+ *     directa", at the selling price; a card stays in Promoción_2 (F5.6,
+ *     withDirectMarkdown). Rows without a struck price get no text;
+ *   - a promotion priced at or above the regular goes in no slot: an offer
+ *     that is not below the regular is not an offer (F5.8). Interest-free
+ *     installments stay, at the selling price. Flyer, in-store and manual
+ *     rows: backfill-offer-not-below-regular.ts.
  *
  * Only scraped rows (no raw_data.source): flyer and in-store rows have their
  * own writers, and they only ever fill Promoción_1 with a product deal.
@@ -28,7 +35,7 @@
  *   npx tsx --env-file=.env scripts/backfill-promo-columns.ts [--chains=a,b] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] [--apply]
  */
 import { db } from '../src/shared/db.js';
-import { flattenPromotions } from '../src/worker/promotions.js';
+import { flattenPromotions, withDirectMarkdown } from '../src/worker/promotions.js';
 import type { Promotion } from '../src/adapters/types.js';
 import { isSecondaryPromo } from '../src/adapters/promoOrder.js';
 import { openChangeLog } from './lib/changeLog.js';
@@ -65,10 +72,11 @@ interface Row {
   unit_discount: number | string | null;
   supermarket_product_id: string;
   source: string | null;
+  regular_missing: string | null;
 }
 
 const COLS =
-  'id, scraped_at, status, price, list_price, promotions, promotion_1, promotion_2, offer_price_1, offer_price_2, unit_discount, supermarket_product_id, source:raw_data->>source';
+  'id, scraped_at, status, price, list_price, promotions, promotion_1, promotion_2, offer_price_1, offer_price_2, unit_discount, supermarket_product_id, source:raw_data->>source, regular_missing:raw_data->>regular_missing';
 
 type Cols = PromoCols;
 
@@ -148,7 +156,11 @@ async function main(): Promise<void> {
         const price = n(row.price);
         if (price === null) continue;
         const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
-        const flat = flattenPromotions(promotions, price, n(row.list_price));
+        const flat = withDirectMarkdown(
+          flattenPromotions(promotions, price, n(row.list_price), { regularMissing: row.regular_missing === 'true' }),
+          price,
+          n(row.list_price),
+        );
         // Two product promos stored the other way round: keep the stored order.
         // No rule says which of two product deals goes first.
         if (
@@ -175,7 +187,9 @@ async function main(): Promise<void> {
           offer_price_2: n(row.offer_price_2),
           unit_discount: n(row.unit_discount),
         };
-        const reason = classifyPromoChange(before, flat, promotions);
+        const list = n(row.list_price);
+        const regular = row.regular_missing === 'true' ? null : list !== null && list > price ? list : price;
+        const reason = classifyPromoChange(before, flat, promotions, { regular });
         const mapping = byId.get(row.supermarket_product_id);
         const chain = mapping?.supermarket_id ?? '?';
         stats.toChange++;

@@ -4,7 +4,16 @@
  * Same rules as the writers (src/shared/regularPolicy.ts), in every chain:
  *
  *   - flyer rows (raw_data.source revista / revista-carry-forward) with a
- *     single price;
+ *     single price. Their regular is the one of the chain's store visit or
+ *     web of that same day, also when it came after the flyer, or else the
+ *     last of the 30 days before (`flyerRegularWindow`). Flyer rows already
+ *     flagged are decided again with that rule (`refreshFlyerRow`,
+ *     src/revistas/pricing.ts, the same the visit approval runs): the flyer
+ *     is usually approved in the morning and the visit in the afternoon, so
+ *     they carry the previous week's regular, or none (F5.1 of plan 3). A
+ *     flyer price not below the regular of the day goes without an offer;
+ *     Promoción_1 is not touched here (scripts/backfill-flyer-promo-text.ts,
+ *     run after this one);
  *   - web rows with an offer badge in Promoción_1 and no struck price: a
  *     product promotion that gives no price ("En oferta", "Folleto Maxi",
  *     "Promoción");
@@ -59,9 +68,9 @@ import type { Promotion } from '../src/adapters/types.js';
 import {
   DROP_REVIEW_PCT,
   REGULAR_LOOKBACK_DAYS,
-  decideFlyerRegular,
   decideWebRegular,
   isWebSource,
+  pickFlyerRegular,
   pickLastRegular,
   provenRegular,
   webDropFromHistory,
@@ -70,6 +79,7 @@ import {
   type RegularDecision,
 } from '../src/shared/regularPolicy.js';
 import { marksUnreadPriceBlock, unreadPriceBlockMarkedSince } from '../src/adapters/registry.js';
+import { refreshFlyerRow, type FlyerRowPatch } from '../src/revistas/pricing.js';
 import { countsAsUnread, type PrevPrice } from './lib/unreadInference.js';
 import { openChangeLog } from './lib/changeLog.js';
 import { argVal, forEachLimit, withRetry } from './lib/retry.js';
@@ -158,6 +168,34 @@ function markSnapshotId(rfh: unknown): number | null {
   return Number.isFinite(id) && id > 0 ? id : null;
 }
 
+/** A flyer row decided again with the regular of its day (F5.1). */
+interface FlyerChange {
+  row: Row;
+  chain: string;
+  ean: string | null;
+  patch: FlyerRowPatch;
+  /** It carried a decision-3 flag already: decided again, not for the first time. */
+  flagged: boolean;
+  /** Decided with a regular of the flyer's own day it did not carry before. */
+  sameDay: boolean;
+}
+
+const isFlyer = (row: Row): boolean => row.source != null && FLYER_SOURCES.has(row.source);
+
+/** The decision-3 marks of a raw_data. */
+function flagsOf(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (raw.regular_from_history != null) out.regular_from_history = raw.regular_from_history;
+  if (raw.regular_missing === true) out.regular_missing = true;
+  return out;
+}
+
+/** The reason a flyer change goes to the log with. */
+function flyerReason(c: FlyerChange): string {
+  const base = c.patch.source === 'history' ? 'flyer_single_price' : c.patch.source === 'missing' ? 'regular_missing' : 'as_scraped';
+  return c.flagged ? `redo_${base}` : base;
+}
+
 interface Mapping {
   product: string;
   ean: string | null;
@@ -227,10 +265,6 @@ function decide(
   const price = num(row.price);
   if (price === null || price <= 0) return null;
   const listPrice = num(row.list_price);
-  if (row.source && FLYER_SOURCES.has(row.source)) {
-    const d = decideFlyerRegular({ selling: price, listPrice, history });
-    return d.kind === 'as_scraped' ? null : d;
-  }
   if (!isWebSource(row.source)) return null;
   const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
   const pageUnread = countsAsUnread({
@@ -366,6 +400,7 @@ async function main(): Promise<void> {
   );
   const stats: Record<string, Record<string, number>> = {};
   const changes: Change[] = [];
+  const flyerChanges: FlyerChange[] = [];
   const dropCandidates: Change[] = [];
 
   for (const chain of chains) {
@@ -401,10 +436,63 @@ async function main(): Promise<void> {
       const prevBySp = new Map<string, PrevPrice>();
       // Whether each row walked so far proves a regular, for the flags whose proof no longer counts.
       const proves = new Map<number, boolean>();
+      // Flyer rows wait for the end of their day: their regular is the one of
+      // that day, also when it came after them. A flyer row never proves a
+      // regular it is decided on (only a printed one or the operator's, which
+      // are not decided), so waiting changes no proof.
+      let pendingFlyers: Row[] = [];
+      const decideFlyers = (untilDay: string | null): void => {
+        const later: Row[] = [];
+        for (const f of pendingFlyers) {
+          if (untilDay !== null && arDay(f.scraped_at) >= untilDay) {
+            later.push(f);
+            continue;
+          }
+          const sp = f.supermarket_product_id;
+          const mapping = mappingBySp.get(sp)!;
+          const at = new Date(f.scraped_at);
+          const history = mapping.active
+            ? pickFlyerRegular(seenActive, at)
+            : latest(pickFlyerRegular(seenActive, at), pickFlyerRegular(seenPaused.get(sp) ?? [], at));
+          const raw: Record<string, unknown> = { source: f.source };
+          if (f.rfh != null) raw.regular_from_history = f.rfh;
+          if (f.rm === true) raw.regular_missing = true;
+          if (f.rfr != null) raw.regular_from_review = f.rfr;
+          const patch = refreshFlyerRow({
+            row: { price: f.price ?? 0, list_price: f.list_price, offer_price_1: f.offer_price_1, promotion_1: f.promotion_1, raw_data: raw },
+            history,
+          });
+          if (!patch) continue;
+          const flagged = f.rfh != null || f.rm === true;
+          const sameDay =
+            history !== null &&
+            arDay(history.scrapedAt) === arDay(f.scraped_at) &&
+            markSnapshotId(f.rfh) !== history.snapshotId;
+          flyerChanges.push({ row: f, chain, ean: mapping.ean, patch, flagged, sameDay });
+          const key = flagged ? 'flyer_redo' : patch.source === 'missing' ? 'missing' : 'flyer_single_price';
+          s[key] = (s[key] ?? 0) + 1;
+          if (sameDay) s.flyer_same_day = (s.flyer_same_day ?? 0) + 1;
+          if (!mapping.active) s.paused = (s.paused ?? 0) + 1;
+        }
+        pendingFlyers = later;
+      };
       for (const row of productRows) {
+        decideFlyers(arDay(row.scraped_at));
         const sp = row.supermarket_product_id;
         const mapping = mappingBySp.get(sp)!;
         const inWindow = row.scraped_at >= fromDate;
+        if (isFlyer(row)) {
+          if (inWindow && row.status === 'ok' && row.rfr == null) pendingFlyers.push(row);
+          const candidate = asCandidate(row);
+          proves.set(row.id, provenRegular(candidate) !== null);
+          if (mapping.active) seenActive.push(candidate);
+          else {
+            const own = seenPaused.get(sp) ?? [];
+            own.push(candidate);
+            seenPaused.set(sp, own);
+          }
+          continue;
+        }
         const at = new Date(row.scraped_at);
         const history = mapping.active
           ? pickLastRegular(seenActive, at)
@@ -423,14 +511,12 @@ async function main(): Promise<void> {
             const decision: RegularDecision = again ?? { kind: 'as_scraped' };
             const price = num(row.price)!;
             const listPrice = decision.kind === 'from_history' ? decision.listPrice : null;
-            const offerPrice1 =
-              row.source && FLYER_SOURCES.has(row.source)
-                ? (num(row.offer_price_1) ?? price)
-                : flattenPromotions(
-                    Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [],
-                    price,
-                    listPrice,
-                  ).offer_price_1;
+            const offerPrice1 = flattenPromotions(
+              Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [],
+              price,
+              listPrice,
+              { regularMissing: decision.kind === 'missing' },
+            ).offer_price_1;
             changes.push({
               row,
               chain,
@@ -460,13 +546,10 @@ async function main(): Promise<void> {
         } else if (decision) {
           const price = num(row.price)!;
           const listPrice: number | null = decision.kind === 'from_history' ? decision.listPrice : null;
-          let offerPrice1: number | null;
-          if (row.source && FLYER_SOURCES.has(row.source)) {
-            offerPrice1 = num(row.offer_price_1) ?? price;
-          } else {
-            const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
-            offerPrice1 = flattenPromotions(promotions, price, listPrice).offer_price_1;
-          }
+          const promotions = Array.isArray(row.promotions) ? (row.promotions as Promotion[]) : [];
+          const offerPrice1 = flattenPromotions(promotions, price, listPrice, {
+            regularMissing: decision.kind === 'missing',
+          }).offer_price_1;
           changes.push({ row, chain, ean: mapping.ean, decision, listPrice, offerPrice1 });
           if (decision.kind === 'missing') s.missing = (s.missing ?? 0) + 1;
           else s[decision.mark.reason] = (s[decision.mark.reason] ?? 0) + 1;
@@ -489,6 +572,7 @@ async function main(): Promise<void> {
           prevBySp.set(sp, { scrapedAt: row.scraped_at, price: priceNow, regular: regularAfter });
         }
       }
+      decideFlyers(null);
     }
     console.log(`${chain}: ${JSON.stringify(s)}`);
   }
@@ -526,6 +610,29 @@ async function main(): Promise<void> {
     });
   }
 
+  for (const c of flyerChanges) {
+    log.write({
+      table: 'price_snapshots',
+      id: c.row.id,
+      before: {
+        list_price: num(c.row.list_price),
+        offer_price_1: num(c.row.offer_price_1),
+        raw_data: flagsOf({ regular_from_history: c.row.rfh, regular_missing: c.row.rm }),
+      },
+      after: { list_price: c.patch.list_price, offer_price_1: c.patch.offer_price_1, raw_data: flagsOf(c.patch.raw_data) },
+      reason: flyerReason(c),
+      context: {
+        chain: c.chain,
+        ean: c.ean,
+        scraped_at: c.row.scraped_at,
+        price: num(c.row.price),
+        promotion_1: c.row.promotion_1,
+        source: c.row.source,
+        same_day: c.sameDay,
+      },
+    });
+  }
+
   let applied = 0;
   if (apply) {
     await forEachLimit(changes, UPDATE_CONCURRENCY, async (c) => {
@@ -551,6 +658,30 @@ async function main(): Promise<void> {
       );
       applied++;
     });
+    await forEachLimit(flyerChanges, UPDATE_CONCURRENCY, async (c) => {
+      const current = await withRetry(`raw ${c.row.id}`, () =>
+        db.from('price_snapshots').select('raw_data').eq('id', c.row.id).single(),
+      );
+      const raw = ((current as { raw_data: Record<string, unknown> | null }).raw_data ?? {}) as Record<string, unknown>;
+      // Only if the row still carries the flags this run read.
+      if (raw.regular_from_review != null) return;
+      if (markSnapshotId(raw.regular_from_history) !== markSnapshotId(c.row.rfh)) return;
+      if ((raw.regular_missing === true) !== (c.row.rm === true)) return;
+      const { regular_from_history: _rfh, regular_missing: _rm, ...rest } = raw;
+      void _rfh;
+      void _rm;
+      await withRetry(`update ${c.row.id}`, () =>
+        db
+          .from('price_snapshots')
+          .update({
+            list_price: c.patch.list_price,
+            offer_price_1: c.patch.offer_price_1,
+            raw_data: { ...rest, ...flagsOf(c.patch.raw_data) },
+          })
+          .eq('id', c.row.id),
+      );
+      applied++;
+    });
   }
 
   if (reviewed) {
@@ -563,7 +694,8 @@ async function main(): Promise<void> {
   await log.close();
   console.log(
     JSON.stringify({
-      changes: changes.length,
+      changes: changes.length + flyerChanges.length,
+      flyerChanges: flyerChanges.length,
       dropCandidates: dropCandidates.length,
       applied,
       log: log.path,

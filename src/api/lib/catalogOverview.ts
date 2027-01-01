@@ -336,7 +336,9 @@ interface LatestExportEan {
 /**
  * Load the most recent daily export from `client_base` and reduce it to a
  * per-EAN summary (how many chains emitted a row + the price range that day).
- * Returns empty structures when the export is empty.
+ * A chain can emit one row per source (web, flyer, in-store; migration 055),
+ * so chains are counted once each. Returns empty structures when the export
+ * is empty.
  */
 async function loadLatestExport(): Promise<{
   lastExportDate: string | null;
@@ -371,14 +373,15 @@ async function loadLatestExport(): Promise<{
     return { lastExportDate: null, byEan, rowsInLastExport: 0, productsInLastExport: 0 };
   }
 
-  const rows = await fetchAll<{ EAN: string | null; Precio_MasBajo: number | null }>(
+  const rows = await fetchAll<{ EAN: string | null; Cadena: string | null; Precio_MasBajo: number | null }>(
     'client_base',
-    'EAN, Precio_MasBajo',
+    'EAN, Cadena, Precio_MasBajo',
     { column: 'Fecha_Relevamiento', value: lastExportDate },
     clientBaseScrapedAtBounds(lastExportDate, lastExportDate),
   );
 
   let rowsInLastExport = 0;
+  const chainsByEan = new Map<string, Set<string>>();
   for (const row of rows) {
     rowsInLastExport++;
     const ean = row.EAN;
@@ -388,7 +391,10 @@ async function loadLatestExport(): Promise<{
       e = { chains: 0, min: null, max: null };
       byEan.set(ean, e);
     }
-    e.chains++;
+    const chains = chainsByEan.get(ean) ?? new Set<string>();
+    chains.add(row.Cadena ?? '');
+    chainsByEan.set(ean, chains);
+    e.chains = chains.size;
     const price = typeof row.Precio_MasBajo === 'number' ? row.Precio_MasBajo : null;
     if (price !== null) {
       e.min = e.min === null ? price : Math.min(e.min, price);

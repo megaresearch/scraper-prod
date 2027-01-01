@@ -1042,7 +1042,7 @@ export async function purgeTodayRevistaSnapshotsForMappings(
  * After magazine B supersedes A (same series): pause mappings that were only
  * approved on the superseded magazines and have NO approval on any CURRENT
  * magazine of this chain. They get no more prices; their past rows stay in
- * client_base (keep_history, migration 050) and today's are purged apart.
+ * the client views (pause_reason operativa) and today's are purged apart.
  *
  * A product also approved on another concurrent series (e.g. GT while MM just
  * arrived) is kept active.
@@ -1090,20 +1090,20 @@ export async function pauseSupersededSeriesMappings(
 }
 
 /** Mappings per query when reading their approved items (stays under the 1,000-row page). */
-const KEEP_HISTORY_CHUNK = 25;
+const MAPPINGS_CHUNK = 25;
 
 /**
  * Of the given mappings, those with an approved item on a magazine that was not
  * switched off, superseded or not. When paused, they keep their past rows in
- * the client views (keep_history, migration 050).
+ * the client views (pause_reason operativa).
  */
 async function mappingsWithKeptHistory(spIds: string[]): Promise<Set<string>> {
   const kept = new Set<string>();
-  for (let i = 0; i < spIds.length; i += KEEP_HISTORY_CHUNK) {
+  for (let i = 0; i < spIds.length; i += MAPPINGS_CHUNK) {
     const { data, error } = await db
       .from('revista_review_items')
       .select('resulting_supermarket_product_id, revista_magazines!inner(carry_active)')
-      .in('resulting_supermarket_product_id', spIds.slice(i, i + KEEP_HISTORY_CHUNK))
+      .in('resulting_supermarket_product_id', spIds.slice(i, i + MAPPINGS_CHUNK))
       .eq('status', 'approved')
       .eq('revista_magazines.carry_active', true);
     if (error) throw error;
@@ -1122,32 +1122,26 @@ async function hideHistoryWithoutMagazine(pausedSpIds: string[]): Promise<void> 
   const kept = await mappingsWithKeptHistory(pausedSpIds);
   const candidates = pausedSpIds.filter((id) => !kept.has(id));
   const relabel: string[] = [];
-  const hideOnly: string[] = [];
-  for (let i = 0; i < candidates.length; i += KEEP_HISTORY_CHUNK) {
+  for (let i = 0; i < candidates.length; i += MAPPINGS_CHUNK) {
     const { data, error } = await db
       .from('supermarket_products')
       .select('id, pause_reason')
-      .in('id', candidates.slice(i, i + KEEP_HISTORY_CHUNK))
+      .in('id', candidates.slice(i, i + MAPPINGS_CHUNK))
       .eq('is_active', false);
     if (error) throw error;
     for (const r of data ?? []) {
+      // A reason that already takes the rows away stays as it is.
       const keepsRows = r.pause_reason === null || r.pause_reason === undefined || r.pause_reason === 'operativa';
-      (keepsRows ? relabel : hideOnly).push(r.id as string);
+      if (keepsRows) relabel.push(r.id as string);
     }
   }
-  const writes: Array<[string[], Record<string, unknown>]> = [
-    [relabel, { ...pauseColumns('mapeo_incorrecto') }],
-    [hideOnly, { keep_history: false }],
-  ];
-  for (const [ids, columns] of writes) {
-    for (let i = 0; i < ids.length; i += KEEP_HISTORY_CHUNK) {
-      const { error } = await db
-        .from('supermarket_products')
-        .update(columns)
-        .in('id', ids.slice(i, i + KEEP_HISTORY_CHUNK))
-        .eq('is_active', false);
-      if (error) throw error;
-    }
+  for (let i = 0; i < relabel.length; i += MAPPINGS_CHUNK) {
+    const { error } = await db
+      .from('supermarket_products')
+      .update(pauseColumns('mapeo_incorrecto'))
+      .in('id', relabel.slice(i, i + MAPPINGS_CHUNK))
+      .eq('is_active', false);
+    if (error) throw error;
   }
 }
 
@@ -1193,16 +1187,12 @@ export async function pauseRevistaMappingsNotOnCurrent(
   if (toPause.length === 0) return 0;
 
   const kept = await mappingsWithKeptHistory(toPause);
-  for (const keepHistory of [true, false]) {
-    const ids = toPause.filter((id) => kept.has(id) === keepHistory);
+  for (const keepsRows of [true, false]) {
+    const ids = toPause.filter((id) => kept.has(id) === keepsRows);
     if (ids.length === 0) continue;
     const { error } = await db
       .from('supermarket_products')
-      .update(
-        keepHistory
-          ? { ...pauseColumns('operativa'), keep_history: true }
-          : pauseColumns('mapeo_incorrecto'),
-      )
+      .update(pauseColumns(keepsRows ? 'operativa' : 'mapeo_incorrecto'))
       .in('id', ids)
       .eq('is_active', true);
     if (error) throw error;

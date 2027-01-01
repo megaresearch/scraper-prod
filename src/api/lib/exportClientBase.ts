@@ -416,17 +416,18 @@ interface RefSortRow {
  * The same rows are an indexed walk: EAN → product → mapping the client views
  * show → snapshots in the date window, with the publish gate applied in memory.
  *
- * The mappings are the ones client_base shows: active, or paused with their
- * history kept (a flyer product whose flyer ended, migration 050). Reading only
- * the active ones left the competitors of those flyer days without an index
- * while the Ayudín row of the same day was still in the client's base.
+ * The mappings are the ones client_base shows: active, or paused as operativa
+ * (a flyer product whose flyer ended, a product the chain stopped carrying;
+ * migrations 051 and 055). Reading only the active ones left the competitors
+ * of those days without an index while the Ayudín row of the same day was
+ * still in the client's base.
  *
  * A single-EAN filter on the caller is ignored on purpose: the reference product
  * would otherwise be excluded and every competitor index on that page would be blank.
  * Shared by the pricing endpoint and the export.
  */
-/** PostgREST filter for the mappings the client views show (migration 050). */
-export const CLIENT_VISIBLE_MAPPINGS = 'is_active.eq.true,keep_history.eq.true';
+/** PostgREST filter for the mappings the client views show (pause_reason, migration 055). */
+export const CLIENT_VISIBLE_MAPPINGS = 'is_active.eq.true,pause_reason.eq.operativa';
 
 export async function loadAyudinPriceRef(
   filters: ClientBaseFilters,

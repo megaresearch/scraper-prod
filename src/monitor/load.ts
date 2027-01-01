@@ -2,16 +2,18 @@
  * Loads one day of data for the monitoring rules (rules.ts).
  *
  * The rules judge what the client receives, so the day's rows come from the
- * client view itself and follow its migrations (the single row per product,
- * chain, day and zone; the listado filter):
+ * client view itself and follow its rules: the visible rows of
+ * `client_base_all` (the rows of `client_base`, migration 055) with their
+ * `Fuente`, since the client gets one row per product, chain, day, zone and
+ * source (plan 3), and the listado filter:
  *
- *   - live passes (finalize, summary) read `client_base_preview` for the day,
- *     which includes the run that is not published yet, and drop its pending
- *     in-store entries (they have no snapshot: the client does not get them
- *     until they are approved);
- *   - historical passes (backfill) read `client_base`, what the client got.
+ *   - live passes (finalize, summary) read `client_base_all_preview` for the
+ *     day, which includes the run that is not published yet, and drop its
+ *     pending in-store entries (they have no snapshot: the client does not get
+ *     them until they are approved);
+ *   - historical passes (backfill) read `client_base_all`, what the client got.
  *
- * The previous `historyDays` always come from `client_base`, one query per day.
+ * The previous `historyDays` always come from `client_base_all`, one query per day.
  * Each day is filtered by `Fecha_Relevamiento` and also bounded on
  * `Fecha_Creacion` (`= scraped_at`): the date cast cannot use an index, and
  * without that bound the view scans `price_snapshots` and hits the statement
@@ -62,7 +64,10 @@ interface StaticData {
 }
 
 const VIEW_COLUMNS =
-  'ID, Fecha_Relevamiento, Canal, Cadena, Zona, Categoria, Marca, Formato, EAN, Desc_Sku_Sitio, Estado, Precio_Regular, Precio_c_Oferta_1, Precio_c_Oferta_2, Promocion_1, Promocion_2, Precio_MasBajo';
+  'ID, Fecha_Relevamiento, Canal, Cadena, Zona, Fuente, Categoria, Marca, Formato, EAN, Desc_Sku_Sitio, Estado, Precio_Regular, Precio_c_Oferta_1, Precio_c_Oferta_2, Promocion_1, Promocion_2, Precio_MasBajo';
+
+/** The client views with Fuente; the rows the client gets are the visible ones. */
+type ClientView = 'client_base_all' | 'client_base_all_preview';
 
 const RAW_COLUMNS =
   'id, supermarket_product_id, scrape_run_id, status, price, source:raw_data->>source, rfh:raw_data->regular_from_history, rm:raw_data->regular_missing, uo:raw_data->unparsed_offer, suspect:raw_data->priceSuspect, supermarket_products:supermarket_product_id ( supermarket_id, product_id, is_active, external_id, products:product_id ( ean, name ) )';
@@ -147,6 +152,7 @@ function toClientRow(r: Record<string, unknown>, st: StaticData): ClientRow {
     supermarketId: st.chainByLabel.get(label) ?? label.toLowerCase(),
     canal: String(r.Canal ?? ''),
     zone: str(r.Zona),
+    fuente: String(r.Fuente ?? ''),
     ean,
     productId: st.productIdByEan.get(ean) ?? null,
     brand: str(r.Marca),
@@ -164,7 +170,7 @@ function toClientRow(r: Record<string, unknown>, st: StaticData): ClientRow {
 }
 
 async function loadViewDay(
-  view: 'client_base' | 'client_base_preview',
+  view: ClientView,
   day: string,
   st: StaticData,
   cache?: LoaderCache,
@@ -179,6 +185,7 @@ async function loadViewDay(
     db
       .from(view)
       .select(VIEW_COLUMNS)
+      .eq('visible', true)
       .eq('Fecha_Relevamiento', day)
       .gte('Fecha_Creacion', `${addDays(day, -1)}T00:00:00.000Z`)
       .lt('Fecha_Creacion', `${addDays(day, 2)}T00:00:00.000Z`)
@@ -433,7 +440,7 @@ export async function loadMonitorInput(args: LoadArgs): Promise<MonitorInput> {
   const rawById = new Map(raw.map((r) => [r.id, r]));
 
   // Client rows of the day, with the raw facts attached.
-  const view = args.mode === 'live' ? 'client_base_preview' : 'client_base';
+  const view: ClientView = args.mode === 'live' ? 'client_base_all_preview' : 'client_base_all';
   const viewRows = await loadViewDay(view, args.day, st, args.mode === 'historical' ? cache : undefined);
   const rows: ClientRow[] = [];
   for (const row of viewRows) {
@@ -459,7 +466,7 @@ export async function loadMonitorInput(args: LoadArgs): Promise<MonitorInput> {
   // Previous days, as the client got them.
   const history: ClientRow[] = [];
   for (let i = thresholds.historyDays; i >= 1; i--) {
-    history.push(...(await loadViewDay('client_base', addDays(args.day, -i), st, cache)));
+    history.push(...(await loadViewDay('client_base_all', addDays(args.day, -i), st, cache)));
   }
 
   // The day's runs: what produced the raw rows above.

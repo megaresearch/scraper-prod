@@ -759,7 +759,8 @@ show.
   > lived on the superseded magazines (and that are not also approved on another
   > CURRENT magazine of the chain) are **paused** (`is_active=false`): they
   > get no more prices. Approving on B reactivates the mapping. Their rows of
-  > prior days stay in `client_base` (`keep_history=true`, migration 050).
+  > prior days stay in `client_base` (`pause_reason = 'operativa'`, migrations
+  > 051 and 055; before 056 it was `keep_history=true`, migration 050).
   > Switching a magazine off, or deleting it, hides the history of the products
   > left without any switched-on magazine; pausing by hand hides it too. Magazines expose `series_key`, `superseded_by` /
   > `superseded_at` so the UI can show "Folleto superado" without date heuristics.

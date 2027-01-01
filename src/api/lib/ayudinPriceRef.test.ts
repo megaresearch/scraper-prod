@@ -1,7 +1,7 @@
 /**
  * Which Ayudín prices loadAyudinPriceRef takes for IDX_VS_COMPETENCIA: the
- * mappings the client views show (active, or paused with their history kept,
- * migration 050), against an in-memory database. All data is made up.
+ * mappings the client views show (active, or paused as operativa, migration
+ * 055), against an in-memory database. All data is made up.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,14 +21,14 @@ vi.mock('../../shared/db.js', () => {
     in(col: string, vs: unknown[]): this { this.filters.push((r) => vs.includes(r[col])); return this; }
     gte(col: string, v: string): this { this.filters.push((r) => String(r[col]) >= v); return this; }
     lt(col: string, v: string): this { this.filters.push((r) => String(r[col]) < v); return this; }
-    /** Only `col.eq.true` terms, joined by commas (PostgREST OR). */
+    /** Only `col.eq.value` terms, joined by commas (PostgREST OR); `true` is the boolean. */
     or(expr: string): this {
-      const cols = expr.split(',').map((term) => {
+      const terms = expr.split(',').map((term) => {
         const [col, op, value] = term.split('.');
-        if (op !== 'eq' || value !== 'true') throw new Error(`unsupported or() term: ${term}`);
-        return col!;
+        if (op !== 'eq' || !col || value === undefined) throw new Error(`unsupported or() term: ${term}`);
+        return { col, value: value === 'true' ? true : value };
       });
-      this.filters.push((r) => cols.some((c) => r[c] === true));
+      this.filters.push((r) => terms.some((t) => r[t.col] === t.value));
       return this;
     }
     range(from: number, to: number): this { this.window = [from, to]; return this; }
@@ -85,19 +85,22 @@ describe('loadAyudinPriceRef', () => {
   beforeEach(() => { store.tables = {}; });
 
   it('takes the price of an active mapping', async () => {
-    seed({ is_active: true, keep_history: false });
+    seed({ is_active: true, pause_reason: null });
     expect([...(await ref()).values()]).toEqual([1172]);
   });
 
-  it('takes the price of a flyer mapping paused because its flyer ended', async () => {
-    seed({ is_active: false, keep_history: true });
+  it('takes the price of a mapping paused as operativa (a flyer that ended)', async () => {
+    seed({ is_active: false, pause_reason: 'operativa' });
     const prices = await ref();
     expect([...prices.values()]).toEqual([1172]);
     expect([...prices.keys()][0]).toContain(CODE);
   });
 
-  it('leaves out a mapping paused with its history hidden', async () => {
-    seed({ is_active: false, keep_history: false });
-    expect((await ref()).size).toBe(0);
-  });
+  it.each(['fuera_de_catalogo', 'mapeo_incorrecto', null])(
+    'leaves out a mapping paused with its history hidden (%s)',
+    async (reason) => {
+      seed({ is_active: false, pause_reason: reason });
+      expect((await ref()).size).toBe(0);
+    },
+  );
 });

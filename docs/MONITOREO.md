@@ -12,9 +12,9 @@ Código: `src/monitor/`. Tablas: `monitor_passes` y `monitor_findings` (migraci�
 
 | Pasada | Cuándo | Sobre qué | Avisa |
 | --- | --- | --- | --- |
-| `run` | Al cerrar cada corrida, después de los incidentes (`src/orchestrator/finalize.ts`, paso 5) | Los precios del día en la vista previa (`client_base_preview`), antes de publicar | Telegram al momento, solo las reglas "al momento". Después de la corrida principal del día, el resumen del día |
+| `run` | Al cerrar cada corrida, después de los incidentes (`src/orchestrator/finalize.ts`, paso 5) | Los precios del día en la vista previa (las filas visibles de `client_base_all_preview`), antes de publicar | Telegram al momento, solo las reglas "al momento". Después de la corrida principal del día, el resumen del día |
 | `summary` (de control) | `MONITOR_CRON`, por defecto 10:00 de Buenos Aires, antes de la extracción de las 10:30 | Lo que el cliente recibe ese día, con los folletos y la tienda aprobados después de la corrida | Las reglas "al momento". El resumen, solo si ese día todavía no salió |
-| `backfill` | A mano, con `scripts/monitor-backfill.ts` | Días pasados, como los recibió el cliente (`client_base`) | Nada |
+| `backfill` | A mano, con `scripts/monitor-backfill.ts` | Días pasados, como los recibió el cliente (las filas visibles de `client_base_all`, que son las de `client_base` desde la migración 055) | Nada |
 
 Es de **mejor esfuerzo**: si una pasada falla, el error va al log y a Sentry, la corrida cierra como
 siempre y el resumen dice que el monitoreo no corrió. Si una regla sola tira un error, las demás
@@ -76,7 +76,7 @@ cuando abre su alerta; las de **resumen** solo salen en el resumen diario.
 | Nombre que no coincide (`name_mismatch`) | El nombre en la cadena no trae la marca del listado, o dice otro tamaño que el formato del listado. Solo marca a la cadena que difiere de las demás (ver umbrales) | Resumen |
 | Etiquetas (`labels`) | Marca o categoría vacías, o la misma escrita de más de una manera ("DIA" y "DÍA") | Resumen |
 | **Filas repetidas** | | |
-| Dos filas (`duplicate_rows`) | Dos filas del mismo producto, cadena, día y zona en la vista del cliente. Con la migración 041 la vista deja una sola, así que debería dar cero: queda como control | Resumen |
+| Dos filas (`duplicate_rows`) | Dos filas del mismo producto, cadena, día, zona y fuente (web, folleto o local) en la vista del cliente. Desde el plan 3 el cliente recibe una fila por fuente, así que una fila web y una de tienda del mismo día no son repetidas. La vista (052) deja una sola por fuente, así que debería dar cero: queda como control | Resumen |
 | Dos mapeos (`duplicate_mappings`) | Dos mapeos web activos del mismo EAN en una cadena (los de tienda y folleto no cuentan) | Resumen |
 | **Promociones** | | |
 | Promociones que desaparecen (`promos_disappeared`) | Una cadena que suele tener ofertas y hoy tiene muchas menos. Es el cálculo del recuadro de promociones de Publicación (`src/shared/promoHealth.ts`) | Al momento |
@@ -223,7 +223,7 @@ pasa del tiempo máximo). Cada lectura de un día filtra `Fecha_Relevamiento` y 
 ## Cómo se enchufa una regla de precios
 
 Las reglas que miran días anteriores usan `seriesRule(meta, judge)` de `src/monitor/rules.ts`. El
-cargador (`src/monitor/load.ts`) ya trae los `historyDays` anteriores de `client_base`, así que no
+cargador (`src/monitor/load.ts`) ya trae los `historyDays` anteriores de `client_base_all` (sus filas visibles), así que no
 hay que tocar nada más:
 
 ```ts

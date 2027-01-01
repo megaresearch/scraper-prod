@@ -9,6 +9,10 @@
 --   (price-scope-docker: make migrar ARCHIVO=.../052_client_base_all.test.sql)
 --
 -- It fails with the list of rows that did not give what was expected.
+--
+-- The check against client_base is the one of the 050 view: it is skipped
+-- once client_base reads client_base_all (055; its test is
+-- 055_client_base.test.sql). Cases 6 and 8b need keep_history, which 056 drops.
 -- =============================================================================
 
 BEGIN;
@@ -157,17 +161,22 @@ BEGIN
     RAISE EXCEPTION E'client_base_all_preview:\n%', bad;
   END IF;
 
-  -- Against client_base: the new view brings back 1-folleto, 2-web, 4-web
-  -- (R2) and 5-operativa (R3), and hides 8-incorrecto-keep, which client_base
-  -- shows because of keep_history.
-  SELECT string_agg(label, ', ' ORDER BY label COLLATE "C") INTO bad
-  FROM (
-    SELECT ps.raw_data->>'t' AS label
-    FROM client_base cb JOIN price_snapshots ps ON ps.id = cb."ID"
-    WHERE ps.raw_data ? 't' AND ps.scraped_at >= '2026-01-15' AND ps.scraped_at < '2026-01-16'
-  ) got;
-  IF bad IS DISTINCT FROM '1-local, 10-visible, 2-local, 3-web-b, 4-visita, 6-keep-history, 8-incorrecto-keep' THEN
-    RAISE EXCEPTION 'client_base muestra: %', bad;
+  -- Against client_base (the 050 view, before 055): the new view brings back
+  -- 1-folleto, 2-web, 4-web (R2) and 5-operativa (R3), and hides
+  -- 8-incorrecto-keep, which client_base shows because of keep_history.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_depend d JOIN pg_rewrite r ON r.oid = d.objid
+    WHERE r.ev_class = 'client_base'::regclass AND d.refobjid = 'client_base_all'::regclass
+  ) THEN
+    SELECT string_agg(label, ', ' ORDER BY label COLLATE "C") INTO bad
+    FROM (
+      SELECT ps.raw_data->>'t' AS label
+      FROM client_base cb JOIN price_snapshots ps ON ps.id = cb."ID"
+      WHERE ps.raw_data ? 't' AND ps.scraped_at >= '2026-01-15' AND ps.scraped_at < '2026-01-16'
+    ) got;
+    IF bad IS DISTINCT FROM '1-local, 10-visible, 2-local, 3-web-b, 4-visita, 6-keep-history, 8-incorrecto-keep' THEN
+      RAISE EXCEPTION 'client_base muestra: %', bad;
+    END IF;
   END IF;
 
   RAISE NOTICE 'client_base_all: % casos bien', (SELECT count(*) FROM expected);

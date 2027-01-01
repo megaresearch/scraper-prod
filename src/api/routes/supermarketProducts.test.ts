@@ -138,18 +138,16 @@ describe('PATCH /v1/supermarket-products/:id and the one-web-mapping index', () 
 });
 
 describe('PATCH /v1/supermarket-products/:id and the pause reason', () => {
-  it('pauses as operativa when no reason is given, without touching keep_history', async () => {
+  it('pauses as operativa when no reason is given', async () => {
     const { status } = await patch({ is_active: false });
     expect(status).toBe(200);
     expect(state.updates).toEqual([{ is_active: false, pause_reason: 'operativa' }]);
   });
 
-  it('pauses with a reason that takes the rows away, and clears keep_history', async () => {
+  it('pauses with a reason that takes the rows away, writing only the reason', async () => {
     const { status } = await patch({ is_active: false, pause_reason: 'mapeo_incorrecto' });
     expect(status).toBe(200);
-    expect(state.updates).toEqual([
-      { is_active: false, pause_reason: 'mapeo_incorrecto', keep_history: false },
-    ]);
+    expect(state.updates).toEqual([{ is_active: false, pause_reason: 'mapeo_incorrecto' }]);
   });
 
   it('clears the reason when resuming', async () => {
@@ -163,17 +161,13 @@ describe('PATCH /v1/supermarket-products/:id and the pause reason', () => {
     state.current = { is_active: false, pause_reason: 'operativa' };
     const { status } = await patch({ pause_reason: 'fuera_de_catalogo' });
     expect(status).toBe(200);
-    expect(state.updates).toEqual([
-      { is_active: false, pause_reason: 'fuera_de_catalogo', keep_history: false },
-    ]);
+    expect(state.updates).toEqual([{ is_active: false, pause_reason: 'fuera_de_catalogo' }]);
   });
 
   it('keeps the reason of an already paused mapping when none is given', async () => {
     state.current = { is_active: false, pause_reason: 'mapeo_incorrecto' };
     await patch({ is_active: false });
-    expect(state.updates).toEqual([
-      { is_active: false, pause_reason: 'mapeo_incorrecto', keep_history: false },
-    ]);
+    expect(state.updates).toEqual([{ is_active: false, pause_reason: 'mapeo_incorrecto' }]);
   });
 
   it('leaves an unclassified paused mapping unclassified when no reason is given', async () => {

@@ -21,7 +21,7 @@ import {
  * 'table' is client_pricing. Change it only with the deploy the client was told
  * about (decision 11), after the baseline is loaded.
  */
-export const CLIENT_PRICING_READ: 'view' | 'table' = 'view';
+export const CLIENT_PRICING_READ: 'view' | 'table' = 'table';
 
 export interface PricingTableArgs {
   page: number;

@@ -4,7 +4,7 @@ Documento de integración para el consumo de la información de precios relevado
 Describe el endpoint disponible, la autenticación, los parámetros de consulta, la
 estructura de la respuesta y el detalle de cada campo.
 
-> **Versión:** 1.0
+> **Versión:** 1.1
 > **Base URL:** `https://api.meganalytics.net`
 > **Formato:** JSON (UTF-8)
 
@@ -41,8 +41,10 @@ GET /v1/data/pricing
 ```
 
 Devuelve los registros de pricing relevados, ordenados de la fecha más reciente a la
-más antigua. La respuesta admite **paginación** para permitir el consumo parcial de
-grandes volúmenes de información.
+más antigua (por `Fecha_Relevamiento` y, dentro de cada fecha, por `Pricing_Id`, de mayor
+a menor). Incluye los registros dados de baja, con `fl_borrado = "1"` (ver
+[Registros dados de baja](#54-registros-dados-de-baja-fl_borrado)). La respuesta admite
+**paginación** para permitir el consumo parcial de grandes volúmenes de información.
 
 ### Prueba rápida (sin filtros)
 
@@ -56,16 +58,17 @@ curl -H "X-API-Key: <clave-provista>" \
 
 ### Ejemplo con filtro de fechas
 
-Al filtrar por fecha, usar un rango **dentro del período disponible** (los datos
-publicados son recientes). Ajustar `from` / `to` al período que se desea consultar:
+Al filtrar por fecha, usar un rango **dentro del período disponible**: la API entrega
+registros con `Fecha_Relevamiento` desde el 31/07/2026. Ajustar `from` / `to` al período
+que se desea consultar:
 
 ```bash
 curl -H "X-API-Key: <clave-provista>" \
-  "https://api.meganalytics.net/v1/data/pricing?from=2026-07-14&to=2026-07-16&page=1&limit=100"
+  "https://api.meganalytics.net/v1/data/pricing?from=2026-08-03&to=2026-08-05&page=1&limit=100"
 ```
 
-> **Importante:** un rango de fechas sin datos (por ejemplo, anterior al inicio del
-> relevamiento) devuelve `ProcesadoOk: true` con `PriceData: []`. Esto **no es un
+> **Importante:** un rango de fechas sin datos (por ejemplo, anterior al 31/07/2026)
+> devuelve `ProcesadoOk: true` con `PriceData: []`. Esto **no es un
 > error**: significa que no hay registros para ese filtro. Ver la sección
 > [Solución de problemas](#71-solución-de-problemas-comunes).
 
@@ -100,10 +103,52 @@ primera página con el conjunto de datos más reciente.
 | `supermarket` | texto | — | Cadena/s a filtrar, por su identificador (ej. `maxi-carrefour`) o por el nombre que figura en el campo `Cadena` (ej. `MAXI CARREFOUR`), sin distinguir mayúsculas de minúsculas. Admite múltiples separadas por coma y se pueden combinar ambas formas, ej. `coto,carrefour` o `maxi-carrefour,LA ANONIMA`. Un valor que no corresponde a ninguna cadena no devuelve registros. |
 | `canal` | texto | — | Canal a filtrar, ej. `SPM NACIONAL`, `SPM REGIONAL`, `MAY NACIONAL`. |
 | `ean` | texto | — | Filtra por un EAN puntual. |
+| `modificados_desde` | fecha y hora ISO 8601 | — | Devuelve los registros creados, modificados o dados de baja desde ese momento (inclusive), sea cual sea su `Fecha_Relevamiento`. Sin zona horaria se toma la hora de Argentina. Ver 3.1. |
 
 > **Particionamiento por período:** se recomienda combinar `from` / `to` con la
 > paginación para procesar la información en bloques manejables (por ejemplo, un día
 > o una semana por vez).
+
+### 3.1 Carga incremental con `modificados_desde`
+
+`modificados_desde` permite mantener la base al día descargando solo lo que cambió, sin
+volver a pedir días completos.
+
+**Formato.** Fecha y hora, separadas por una `T`: `2027-01-05T08:00`, `2027-01-05T08:00:00`
+o con zona horaria, `2027-01-05T08:00:00-03:00` o `2027-01-05T11:00:00Z`. Sin zona horaria
+se toma la hora de Argentina. Una fecha sin hora (`2027-01-05`) no es válida y devuelve
+`400`. Si la zona horaria lleva `+`, enviarlo codificado como `%2B`.
+
+**Primera carga.** Con una fecha y hora anterior a la incorporación de este parámetro (por
+ejemplo, `modificados_desde=2026-01-01T00:00:00`), la consulta devuelve todos los
+registros, con las columnas `Fuente` y `fl_borrado`, incluidos los dados de baja. Se
+recomienda pedirla **de a una cadena por vez** (`supermarket`), en páginas de 1.000
+registros (`limit=1000`, el máximo). Sin el filtro por cadena, las últimas páginas de la
+consulta completa pueden superar el tiempo máximo de respuesta. La lista de cadenas es la
+del campo `Cadena`.
+
+**Cargas siguientes.** Usar como `modificados_desde` la fecha y hora en que **empezó** la
+descarga anterior, no la del último registro recibido: así se incluye también lo que cambió
+mientras se descargaba. Actualizar cada registro por su `Pricing_Id`: un mismo registro
+puede llegar más de una vez, y vale el último recibido.
+
+```bash
+# Primera carga, una cadena (página 1; repetir hasta TotalPaginas y seguir con la próxima cadena)
+curl -H "X-API-Key: <clave-provista>" \
+  "https://api.meganalytics.net/v1/data/pricing?modificados_desde=2026-01-01T00:00:00&supermarket=carrefour&page=1&limit=1000"
+# Carga siguiente: lo que cambió desde que empezó la descarga anterior
+curl -H "X-API-Key: <clave-provista>" \
+  "https://api.meganalytics.net/v1/data/pricing?modificados_desde=2027-01-05T08:00:00-03:00&page=1&limit=1000"
+```
+
+**Con otros filtros.** `modificados_desde` se combina con `supermarket`, `canal` y `ean`.
+Con `from` o `to`, devuelve solo lo que cambió dentro de ese rango de `Fecha_Relevamiento`.
+Los registros con `Fecha_Relevamiento` anterior al 31/07/2026 que ya figuran en su base se
+informan dados de baja y solo llegan con `modificados_desde` sin `from` ni `to`.
+
+Un registro puede llegar con `modificados_desde` aunque su `Fecha_Modificacion` sea
+anterior a esa fecha: pasa con los registros que se informan solo para completar `Fuente` y
+`fl_borrado`, sin otros cambios.
 
 ---
 
@@ -155,7 +200,9 @@ La respuesta es un objeto con la siguiente estructura:
       "PESO_PRODUCTO_EN_CATEGORIA": "0.18",
       "NUEVA_CATEGORIZACION": "AERO_DESINF_332_A1",
       "Index_Competencia": "",
-      "Marca_Competencia": ""
+      "Marca_Competencia": "",
+      "Fuente": "Web",
+      "fl_borrado": "0"
     },
     {
       "Pricing_Id": "1025",
@@ -196,7 +243,9 @@ La respuesta es un objeto con la siguiente estructura:
       "PESO_PRODUCTO_EN_CATEGORIA": "0.18",
       "NUEVA_CATEGORIZACION": "AERO_DESINF_332_A1",
       "Index_Competencia": "",
-      "Marca_Competencia": ""
+      "Marca_Competencia": "",
+      "Fuente": "Web",
+      "fl_borrado": "0"
     }
   ],
   "Paginacion": {
@@ -226,10 +275,10 @@ La respuesta es un objeto con la siguiente estructura:
 
 | Campo | Obligatorio | Descripción | Ejemplo |
 |-------|:-----------:|-------------|---------|
-| `Pricing_Id` | Sí | Identificador único e incremental del registro. | `"1024"` |
-| `Fecha_Creacion` | Sí | Fecha y hora de creación del registro (ISO 8601). | `"2025-10-06T09:15:00.000Z"` |
-| `Fecha_Modificacion` | Sí | Fecha y hora de última actualización del registro (ISO 8601). | `"2025-10-06T09:15:00.000Z"` |
-| `Fecha_Relevamiento` | Sí | Fecha (sin hora) en que se relevó el precio. Generalmente coincide con el día de `Fecha_Creacion`. Es el campo sobre el que operan los filtros `from` / `to`. | `"2025-10-06"` |
+| `Pricing_Id` | Sí | Identificador único e incremental del registro. Un registro conserva su `Pricing_Id` aunque se modifique o se dé de baja. | `"1024"` |
+| `Fecha_Creacion` | Sí | Fecha y hora en que el registro se publicó en la base que sirve la API (ISO 8601), no la hora del relevamiento: un registro que se publica con demora tiene la fecha de su publicación, para que una carga incremental no lo omita. Los registros ya entregados conservan su fecha de creación. | `"2025-10-06T09:15:00.000Z"` |
+| `Fecha_Modificacion` | Sí | Fecha y hora de la última modificación del registro (ISO 8601). Cambia cuando cambia cualquier valor que entrega la API o `fl_borrado`. En un registro sin modificaciones es igual a `Fecha_Creacion`. | `"2025-10-06T09:15:00.000Z"` |
+| `Fecha_Relevamiento` | Sí | Fecha (sin hora) en que se relevó el precio. Generalmente coincide con el día de `Fecha_Creacion`, o es anterior si el registro se publicó con demora. Es el campo sobre el que operan los filtros `from` / `to`. | `"2025-10-06"` |
 | `Provincia` | Sí | Provincia de la sucursal relevada. En relevamiento presencial sale de la visita: la provincia cargada, o la localidad si la provincia quedó vacía (ahí el relevador anota la región, p. ej. `CHACO`). | `"MENDOZA"` |
 | `Zona` | Sí | Zona geográfica. En relevamiento presencial es la localidad/región de la visita (`CHACO`, `CUYO`, `POSADAS`…), no la zona por defecto de la cadena. | `"OESTE"` |
 | `Mes` | Sí | Mes del relevamiento en formato legible. | `"Octubre del 2025"` |
@@ -259,12 +308,14 @@ La respuesta es un objeto con la siguiente estructura:
 | `PRECIO_TGT_WHS` | Sí | Precio target mayorista **nacional** (de la Lista de Precios, canal `MAY`). *Antes se llamaba `PRECIO_TGT_MAY`.* Se completa **solo en registros de mayoristas nacionales** (`Canal` = `MAY NACIONAL`); vacío en supermercados y en **mayoristas regionales** (esos usan `PRECIO_TGT_WHS_REG`). También vacío si el EAN no está en la lista. | `"7537"` |
 | `PRECIO_TGT_WHS_REG` | Sí | Precio target mayorista **regional** (de la Lista de Precios, canal `MAY REG`). Se completa **solo en registros de mayoristas regionales** (`Canal` = `MAY REGIONAL`); vacío en el resto. También vacío si el EAN no está en la lista. | `"6980"` |
 | `DIFF_VS_EDP` | Sí | Diferencia de `Precio_Regular` vs. el precio target EDP, como **porcentaje entero** (`"23%"`, `"-5%"`). Se usa el target del canal de la fila (`PRECIO_TGT_SPM`, `PRECIO_TGT_WHS` o `PRECIO_TGT_WHS_REG`; solo llega uno por canal). **Vacío (`""`)** si no hay `Precio_Regular` o no hay target. | `"6%"` |
-| `IDX_VS_COMPETENCIA` | Sí | Índice de precio del competidor vs. el producto Ayudín equivalente, como **porcentaje entero**. Se completa **solo en filas de competidor** (`NUEVA_CATEGORIZACION` termina en `A1`), dividiendo por el `Precio_Regular` del producto Ayudín (`…A`) en el **mismo supermercado y misma fecha** (si hay varios, el primero). **Vacío (`""`)** en filas Ayudín, sin precio, o sin equivalente. | `"8%"` |
+| `IDX_VS_COMPETENCIA` | Sí | Índice de precio del competidor vs. el producto Ayudín equivalente, como **porcentaje entero**. Se completa **solo en filas de competidor** (`NUEVA_CATEGORIZACION` termina en `A1`), dividiendo por el `Precio_Regular` del producto Ayudín (`…A`) en el **mismo supermercado, misma fecha y misma `Fuente`** (si hay varios, el primero). Si en esa fuente no hay producto Ayudín ese día, se usa el del local, luego el de la web y, por último, el del folleto. **Vacío (`""`)** en filas Ayudín, sin precio, o sin equivalente. | `"8%"` |
 | `IX_TARGET_VS_COMPETENCIA` | Sí | Índice objetivo vs. competencia provisto por el cliente, hardcodeado y matcheado por EAN. **Vacío (`""`)** para los EAN que el cliente no clasificó. | `"100"` |
 | `PESO_PRODUCTO_EN_CATEGORIA` | Sí | Peso (participación) del producto dentro de su categoría, expresado como ratio (0 a 1). Dato de referencia provisto por el cliente y matcheado por EAN. **Vacío (`""`)** para los EAN que el cliente no clasificó. | `"0.18"` |
 | `NUEVA_CATEGORIZACION` | Sí | Código de nueva categorización analítica del producto, provisto por el cliente y matcheado por EAN. **Vacío (`""`)** para los EAN que el cliente no clasificó. | `"AERO_DESINF_332_A1"` |
 | `Index_Competencia` | Sí | *Legacy* — reemplazado por `IDX_VS_COMPETENCIA`. Se mantiene vacío por compatibilidad. | `""` |
 | `Marca_Competencia` | Sí | *Legacy* — marca de competencia asociada. Se mantiene vacío por compatibilidad. | `""` |
+| `Fuente` | Sí | Origen del precio: `"Web"` (sitio de la cadena), `"Folleto"` (folleto de la cadena) o `"Local"` (relevamiento presencial en el local). Ver 5.5. | `"Web"` |
+| `fl_borrado` | Sí | Indicador de baja lógica: `"0"` para un registro vigente y `"1"` para uno dado de baja. Un registro entregado no deja de informarse: si deja de ser válido, se informa con `"1"` (ver 5.4). | `"0"` |
 
 ### 5.1 Estados del registro (`Estado`)
 
@@ -287,7 +338,9 @@ describen al producto y **no se publican como registros**. Por eso, un día en q
 producto no se pudo relevar en una cadena no tiene registro de ese producto en esa cadena:
 la ausencia del registro indica que ese día no hay dato, no que el producto falte. Lo mismo
 pasa cuando la cadena oculta el producto ese día sin darlo de baja (por ejemplo, su página
-lleva al inicio del sitio): eso no alcanza para saber si tiene stock, y no hay registro.
+lleva al inicio del sitio): eso no alcanza para saber si tiene stock, y no hay registro. Si
+un registro ya entregado resulta ser uno de esos casos, no desaparece: se informa con
+`fl_borrado = "1"` (ver 5.4).
 
 > **Recomendación:** filtrar por `Estado == "Disponible"` cuando solo se necesiten
 > precios efectivos; conservar los demás estados para conocer el motivo de los días sin
@@ -382,6 +435,45 @@ En el último caso `Precio_Regular` es `"1000"`: el precio tachado es una rebaja
 todos los compradores, y por eso va en `Promocion_1` como `"Rebaja directa"`, con el precio de venta en `Precio_c_Oferta_1`. La
 tarjeta se descuenta del precio de venta: $900 menos 15 %, $765.
 
+### 5.4 Registros dados de baja (`fl_borrado`)
+
+Un registro que ya se entregó no desaparece de la API. Si deja de ser válido, se sigue
+informando con `fl_borrado = "1"`, con los últimos valores entregados y con
+`Fecha_Modificacion` en el momento de la baja. Un registro dado de baja puede volver a estar
+vigente: en ese caso vuelve con `fl_borrado = "0"` y una nueva `Fecha_Modificacion`.
+
+Un registro se da de baja, por ejemplo, cuando:
+
+- repite el producto, la cadena, el día, la zona y la fuente de otro registro vigente;
+- la lectura del sitio resultó fallida;
+- la página relevada correspondía a otro producto;
+- el producto no forma parte del listado acordado;
+- su `Fecha_Relevamiento` es anterior al 31/07/2026, la fecha desde la que se entregan los
+  datos. Estos registros solo llegan con `modificados_desde` (ver 3.1).
+
+Las consultas por fecha también devuelven los registros dados de baja de ese período. No
+hay un parámetro para excluirlos.
+
+> **Recomendación:** conservar `fl_borrado` en la base y filtrar `fl_borrado == "0"` para
+> trabajar solo con los registros vigentes.
+
+### 5.5 Origen del precio (`Fuente`)
+
+| `Fuente` | Origen |
+|----------|--------|
+| `Web` | Sitio web de la cadena. |
+| `Folleto` | Folleto de ofertas de la cadena. |
+| `Local` | Relevamiento presencial en el local. |
+
+Se entrega un registro por producto, cadena, día, zona y fuente: si el mismo día hay precio
+del local y de la web o del folleto, se entregan todos, cada uno con su `Fuente`. Un
+registro del local puede repetir el precio de la visita anterior cuando ese día no hubo
+visita: es el último precio relevado en góndola.
+
+Dentro de una misma fuente, una visita del día prevalece sobre la repetición de una visita
+anterior, y si el producto se consultó más de una vez en el día se entrega la consulta con
+precio y, entre dos con precio, la última.
+
 ---
 
 ## 6. Paginación
@@ -403,13 +495,16 @@ El objeto `Paginacion` permite recorrer la totalidad de los registros de a bloqu
 
 ```bash
 # Página 1
-curl -H "X-API-Key: <clave>" "https://api.meganalytics.net/v1/data/pricing?from=2026-07-16&to=2026-07-16&page=1&limit=500"
+curl -H "X-API-Key: <clave>" "https://api.meganalytics.net/v1/data/pricing?from=2026-08-04&to=2026-08-04&page=1&limit=500"
 # Página 2
-curl -H "X-API-Key: <clave>" "https://api.meganalytics.net/v1/data/pricing?from=2026-07-16&to=2026-07-16&page=2&limit=500"
+curl -H "X-API-Key: <clave>" "https://api.meganalytics.net/v1/data/pricing?from=2026-08-04&to=2026-08-04&page=2&limit=500"
 ```
 
+El orden de los registros es el mismo con cualquier filtro, también con `modificados_desde`.
+
 > **Recomendación:** para relevamientos diarios completos, filtrar por un día
-> (`from` = `to`) y paginar con un `limit` de entre 500 y 1000 registros.
+> (`from` = `to`) y paginar con un `limit` de entre 500 y 1000 registros. Para las cargas
+> con `modificados_desde`, usar `limit=1000`; la primera, de a una cadena por vez (ver 3.1).
 
 ---
 
@@ -449,6 +544,8 @@ Códigos HTTP asociados:
 | `401` con `"Error": "Invalid API key"` | Clave incorrecta o nombre de header mal escrito. | Verificar que la clave sea la provista y que el header se llame exactamente `X-API-Key`. |
 | `ProcesadoOk: true` pero `PriceData: []` | El filtro (fechas, cadena o EAN) no coincide con ningún registro. **No es un error.** | Ampliar el rango de fechas o quitar filtros. Los datos publicados son recientes: un `from`/`to` fuera del período disponible devuelve vacío. Probar primero sin filtros. |
 | En PowerShell: `Invoke-WebRequest : Missing an argument for parameter 'SessionVariable'` | `curl` es un alias de `Invoke-WebRequest`, que no entiende `-H`. | Usar `curl.exe` (no `curl`) y encerrar la URL entre comillas. |
+| `400` con `"Error": "Parámetros de consulta inválidos: modificados_desde: tiene que ser una fecha y hora ISO, …"` | Se envió una fecha sin hora, o una zona horaria con `+` sin codificar. | Enviar fecha y hora separadas por `T` (`2027-01-05T08:00:00`) y, si la zona horaria lleva `+`, codificarlo como `%2B`. |
+| Una consulta por fecha trae registros con `fl_borrado = "1"` | Son registros de ese período dados de baja. **No es un error.** | Filtrar `fl_borrado == "0"` para trabajar solo con los vigentes (ver 5.4). |
 
 ---
 
@@ -477,7 +574,7 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
 - El servicio entrega únicamente la información de **días ya verificados y
   publicados** por nuestro equipo. Por eso "los datos más recientes" corresponden al
   último día publicado, que puede tener una breve demora respecto del relevamiento.
-- Cada producto relevado tiene un registro por día, cadena y zona. Cuando no hubo precio
+- Cada producto relevado tiene un registro por día, cadena, zona y fuente. Cuando no hubo precio
   pero sí una situación real (sin stock, en stock sin precio, baja del catálogo), el
   registro se entrega igualmente con el `Estado` correspondiente (ver sección 5.1). Los
   inconvenientes operativos del relevamiento no se publican como registros: el día en que
@@ -485,10 +582,12 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
   cadena.
 - Se entregan los productos del listado acordado con el cliente. Un producto que una cadena
   publica con otro código de barras, o que no está en el listado, no se entrega.
+- Un registro entregado no deja de informarse: si deja de ser válido, se informa con
+  `fl_borrado = "1"` (ver sección 5.4).
 - Si el mismo día hay precio relevado en el local y precio de la web o del folleto de esa
-  cadena, se entrega solo el del local, con la `Zona` de la visita. Si el producto se
-  consultó más de una vez en el día, se entrega la consulta con precio, y entre dos con
-  precio, la última.
+  cadena, se entregan todos, cada uno con su `Fuente`; el del local, con la `Zona` de la
+  visita. Si el producto se consultó más de una vez en el día en la misma fuente, se entrega
+  la consulta con precio, y entre dos con precio, la última (ver sección 5.5).
 - Todos los valores de `PriceData` se entregan como texto (string).
 - Las fechas (`Fecha_Creacion`, `Fecha_Modificacion`) se expresan en formato ISO 8601
   (UTC).
@@ -501,6 +600,7 @@ Estos campos se mantendrán presentes en la respuesta para no alterar la estruct
 
 ```
 GET /v1/data/pricing?from=YYYY-MM-DD&to=YYYY-MM-DD&page=1&limit=500
+GET /v1/data/pricing?modificados_desde=YYYY-MM-DDTHH:MM:SS&page=1&limit=1000
 Header: X-API-Key: <clave-provista>
 
 → { ProcesadoOk, Error, PriceData[], Paginacion }

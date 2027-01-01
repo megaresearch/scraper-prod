@@ -122,7 +122,10 @@ se toma la hora de Argentina. Una fecha sin hora (`2027-01-05`) no es válida y 
 **Primera carga.** Con una fecha y hora anterior a la incorporación de este parámetro (por
 ejemplo, `modificados_desde=2026-01-01T00:00:00`), la consulta devuelve todos los
 registros, con las columnas `Fuente` y `fl_borrado`, incluidos los dados de baja. Se
-recomienda pedirla en páginas de 1.000 registros (`limit=1000`, el máximo).
+recomienda pedirla **de a una cadena por vez** (`supermarket`), en páginas de 1.000
+registros (`limit=1000`, el máximo). Sin el filtro por cadena, las últimas páginas de la
+consulta completa pueden superar el tiempo máximo de respuesta. La lista de cadenas es la
+del campo `Cadena`.
 
 **Cargas siguientes.** Usar como `modificados_desde` la fecha y hora en que **empezó** la
 descarga anterior, no la del último registro recibido: así se incluye también lo que cambió
@@ -130,9 +133,9 @@ mientras se descargaba. Actualizar cada registro por su `Pricing_Id`: un mismo r
 puede llegar más de una vez, y vale el último recibido.
 
 ```bash
-# Primera carga (página 1; repetir hasta TotalPaginas)
+# Primera carga, una cadena (página 1; repetir hasta TotalPaginas y seguir con la próxima cadena)
 curl -H "X-API-Key: <clave-provista>" \
-  "https://api.meganalytics.net/v1/data/pricing?modificados_desde=2026-01-01T00:00:00&page=1&limit=1000"
+  "https://api.meganalytics.net/v1/data/pricing?modificados_desde=2026-01-01T00:00:00&supermarket=carrefour&page=1&limit=1000"
 # Carga siguiente: lo que cambió desde que empezó la descarga anterior
 curl -H "X-API-Key: <clave-provista>" \
   "https://api.meganalytics.net/v1/data/pricing?modificados_desde=2027-01-05T08:00:00-03:00&page=1&limit=1000"
@@ -501,7 +504,7 @@ El orden de los registros es el mismo con cualquier filtro, también con `modifi
 
 > **Recomendación:** para relevamientos diarios completos, filtrar por un día
 > (`from` = `to`) y paginar con un `limit` de entre 500 y 1000 registros. Para las cargas
-> con `modificados_desde`, usar `limit=1000`.
+> con `modificados_desde`, usar `limit=1000`; la primera, de a una cadena por vez (ver 3.1).
 
 ---
 
